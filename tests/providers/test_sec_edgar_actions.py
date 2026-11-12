@@ -9,6 +9,7 @@ readiness evidence, not unit-test dependencies.
 from __future__ import annotations
 
 import subprocess
+import traceback
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ from liq.data.exceptions import ProviderError
 from liq.data.providers.sec_edgar import EdgarFilingDocument, SECEdgarProvider
 from liq.data.providers.sec_edgar_actions import (
     EdgarMarkupError,
+    _plain_text,
+    _TextExtractor,
     extract_pdf_text,
     parse_edgar_corporate_actions,
 )
@@ -129,6 +132,127 @@ def _parse(
 
 
 class TestPureParser:
+    @pytest.mark.parametrize(
+        "status", ["temp", "cdata", "ignore", "include", "rcdata", "if", "else", "endif"]
+    )
+    def test_known_marked_sections_remain_ignored(self, status: str) -> None:
+        for keyword in (status, status.upper()):
+            parser = _TextExtractor()
+            parser.unknown_decl(f"{keyword}[ordinary control text]")
+            assert parser.parts == []
+
+    def test_unknown_declaration_hook_rejects_unsupported_markup(self) -> None:
+        with pytest.raises(EdgarMarkupError, match=r"<!\[UNSUPPORTED"):
+            _TextExtractor().unknown_decl("UNSUPPORTED[opaque control text]")
+
+    @pytest.mark.parametrize(
+        "declaration",
+        [
+            "if.extra[ordinary control text]",
+            "if-extra[ordinary control text]",
+            "if_extra[ordinary control text]",
+            "if:extra[ordinary control text]",
+            " " * 63 + "ifx[ordinary control text]",
+            " " * 64 + "if[ordinary control text]",
+        ],
+    )
+    def test_known_prefix_does_not_admit_another_status(self, declaration: str) -> None:
+        with pytest.raises(EdgarMarkupError):
+            _TextExtractor().unknown_decl(declaration)
+
+    def test_complete_known_status_at_the_inspection_boundary_is_ignored(self) -> None:
+        parser = _TextExtractor()
+        parser.unknown_decl(" " * 63 + "if[ordinary control text]")
+        assert parser.parts == []
+
+    def test_marked_section_status_context_is_bounded(self) -> None:
+        keyword = "UNSUPPORTED" + "X" * 100
+        with pytest.raises(EdgarMarkupError) as exc_info:
+            _TextExtractor().unknown_decl(f"{keyword}[opaque control body]")
+
+        message = str(exc_info.value)
+        assert f"<![{keyword[:64]}" in message
+        assert keyword not in message
+        assert "opaque control body" not in message
+        assert len(message) < 128
+
+    def test_legacy_assertion_retains_the_same_bounded_marker(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with pytest.raises(EdgarMarkupError) as hook_error:
+            _TextExtractor().unknown_decl("UNSUPPORTED[opaque control body]")
+
+        def legacy_failure(_parser: object, _raw: str) -> None:
+            raise AssertionError("opaque control body")
+
+        monkeypatch.setattr(_TextExtractor, "feed", legacy_failure)
+        with pytest.raises(EdgarMarkupError) as fallback_error:
+            _plain_text("<![UNSUPPORTED opaque control body]]>")
+
+        assert str(fallback_error.value) == str(hook_error.value)
+        assert "opaque control body" not in str(fallback_error.value)
+        assert fallback_error.value.__cause__ is None
+        assert fallback_error.value.__suppress_context__
+
+    @pytest.mark.parametrize("forced_legacy", [False, True])
+    def test_markup_traceback_does_not_expose_unbounded_input(
+        self, monkeypatch: pytest.MonkeyPatch, forced_legacy: bool
+    ) -> None:
+        marker = "UNSUPPORTED" + "X" * 100
+        body = "opaque control body"
+        raw_markup = f"<![{marker}[{body}]]>"
+        if forced_legacy:
+
+            def legacy_failure(_parser: _TextExtractor, _raw: str) -> None:
+                raise AssertionError(marker)
+
+            monkeypatch.setattr(_TextExtractor, "feed", legacy_failure)
+
+        with pytest.raises(EdgarMarkupError) as exc_info:
+            _plain_text(raw_markup)
+        formatted = "".join(traceback.format_exception(exc_info.value))
+        assert marker[:64] in formatted
+        assert marker not in formatted
+        assert body not in formatted
+
+    @pytest.mark.parametrize("status", ["CDATA", "IGNORE", "INCLUDE", "RCDATA", "TEMP"])
+    def test_known_marked_section_is_ignored_by_real_parser(self, status: str) -> None:
+        assert _plain_text(f"<![{status}[ordinary control text]]>") == ""
+
+    def test_known_marked_section_can_span_parser_chunks(self) -> None:
+        parser = _TextExtractor()
+        parser.feed("<![CD")
+        parser.feed("ATA[ordinary control text]]>")
+        assert parser.parts == []
+
+    def test_unknown_marked_section_is_refused_across_parser_chunks(self) -> None:
+        parser = _TextExtractor()
+        parser.feed("<![UNSUP")
+        with pytest.raises(EdgarMarkupError, match=r"<!\[UNSUPPORTED"):
+            parser.feed("PORTED[ordinary control text]]>")
+
+    def test_incomplete_whitespace_status_is_bounded_and_buffered(self) -> None:
+        parser = _TextExtractor()
+        parser.feed("<![ ")
+        assert parser.parts == []
+        with pytest.raises(EdgarMarkupError):
+            parser.feed(" " * 64)
+
+    @pytest.mark.parametrize("suffix", ["<![", "<![CD", "<![CDATA[control", "<![UNSUPPORTED"])
+    def test_incomplete_marked_section_at_end_of_input_is_refused(self, suffix: str) -> None:
+        with pytest.raises(EdgarMarkupError, match="incomplete EDGAR marked section"):
+            _plain_text("ordinary text" + suffix)
+
+    def test_unknown_declaration_without_keyword_uses_fixed_context(self) -> None:
+        with pytest.raises(EdgarMarkupError, match="unidentified marked section") as exc_info:
+            _TextExtractor().unknown_decl("? opaque control body")
+        assert "opaque control body" not in str(exc_info.value)
+
+    def test_ordinary_html_comments_and_doctype_keep_their_text_behavior(self) -> None:
+        assert _plain_text("<!DOCTYPE html><!-- ordinary comment --><p>ordinary text</p>") == (
+            "ordinary text"
+        )
+
     @pytest.mark.parametrize(
         ("document_type", "filename", "payload"),
         [

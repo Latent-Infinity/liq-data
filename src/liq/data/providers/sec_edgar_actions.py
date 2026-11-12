@@ -89,13 +89,35 @@ _ACTION_DATE_FIELDS = (
     "filing_date",
 )
 
-_MARKED_SECTION_START_RE = re.compile(r"<!\[\s*([A-Za-z][A-Za-z0-9:_-]*)")
+_MARKED_SECTION_START_RE = re.compile(r"<!\[\s*([A-Za-z][A-Za-z0-9:_-]{0,63})")
+_MARKED_SECTION_STATUS_RE = re.compile(r"\s*([A-Za-z][-_.A-Za-z0-9]*)")
+_KNOWN_MARKED_SECTIONS = frozenset(
+    {"temp", "cdata", "ignore", "include", "rcdata", "if", "else", "endif"}
+)
+_MARKED_SECTION_TOKEN_LIMIT = 64
 NON_TEXT_DOCUMENT_TYPES = frozenset({"EXCEL", "GRAPHIC", "ZIP"})
 PDF_TEXT_EXTRACTION_TIMEOUT_SECONDS = 30.0
 
 
 class EdgarMarkupError(ValueError):
     """A filing contains markup that cannot be safely reduced to plain text."""
+
+
+def _marked_section_error(keyword: str | None) -> EdgarMarkupError:
+    marker = (
+        f"<![{keyword[:_MARKED_SECTION_TOKEN_LIMIT]}" if keyword else "unidentified marked section"
+    )
+    return EdgarMarkupError(f"unsupported EDGAR marked section {marker!r}")
+
+
+def _validate_marked_section(data: str, start: int = 0) -> None:
+    match = _MARKED_SECTION_STATUS_RE.match(data, start, start + _MARKED_SECTION_TOKEN_LIMIT + 1)
+    keyword = match.group(1) if match else None
+    complete = match is not None and (
+        match.end() == len(data) or data[match.end()].isspace() or data[match.end()] == "["
+    )
+    if not complete or keyword is None or keyword.casefold() not in _KNOWN_MARKED_SECTIONS:
+        raise _marked_section_error(keyword)
 
 
 def extract_pdf_text(
@@ -139,6 +161,33 @@ class _TextExtractor(HTMLParser):
     def handle_data(self, data: str) -> None:
         self.parts.append(data)
 
+    def parse_html_declaration(self, i: int) -> int:
+        if self.rawdata.startswith("<![", i):
+            start = i + 3
+            remaining = len(self.rawdata) - start
+            match = _MARKED_SECTION_STATUS_RE.match(
+                self.rawdata, start, start + _MARKED_SECTION_TOKEN_LIMIT + 1
+            )
+            if (
+                start == len(self.rawdata)
+                or (
+                    match is not None
+                    and match.end() == len(self.rawdata)
+                    and remaining <= _MARKED_SECTION_TOKEN_LIMIT
+                )
+                or (
+                    match is None
+                    and remaining <= _MARKED_SECTION_TOKEN_LIMIT
+                    and self.rawdata[start:].isspace()
+                )
+            ):
+                return -1
+            _validate_marked_section(self.rawdata, start)
+        return super().parse_html_declaration(i)
+
+    def unknown_decl(self, data: str) -> None:
+        _validate_marked_section(data)
+
 
 @dataclass(frozen=True, slots=True)
 class EdgarCorporateAction:
@@ -174,10 +223,11 @@ def _plain_text(raw: str) -> str:
     parser = _TextExtractor()
     try:
         parser.feed(raw)
-    except AssertionError as exc:
+    except AssertionError:
         match = _MARKED_SECTION_START_RE.search(raw)
-        marker = f"<![{match.group(1)}" if match else "unidentified marked section"
-        raise EdgarMarkupError(f"unsupported EDGAR marked section {marker!r}") from exc
+        raise _marked_section_error(match.group(1) if match else None) from None
+    if parser.rawdata.startswith("<!["):
+        raise EdgarMarkupError("incomplete EDGAR marked section")
     return " ".join(" ".join(parser.parts).split())
 
 

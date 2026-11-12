@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import polars as pl
 import pytest
@@ -50,6 +51,38 @@ def _hermetic_data_root(
     finally:
         _settings.get_settings.cache_clear()
         _settings.get_store.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_implicit_dotenv(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Stop settings built by a test from parsing the working directory's ``.env``.
+
+    ``LiqDataSettings`` declares ``env_file=".env"``, which pydantic-settings
+    resolves against the cwd at every instantiation, so a test that builds
+    settings without ``_env_file=None`` loads the developer's credentials and
+    configuration into the test process. Clearing the class default covers bare
+    ``LiqDataSettings()``, ``get_settings()``, ``DataService()`` and subclasses
+    defined while it is applied, and an explicit ``_env_file=`` still loads. It
+    reaches neither child processes nor subclasses created at import time.
+
+    Tests marked ``realdata`` are exempt, as for ``_hermetic_data_root``.
+    """
+    import liq.data.settings as _settings
+
+    if request.node.get_closest_marker("realdata") is not None:
+        yield
+        return
+
+    # SettingsConfigDict is a TypedDict, which setitem's Mapping[K, V] cannot express.
+    config = cast(dict[str, object], _settings.LiqDataSettings.model_config)
+    monkeypatch.setitem(config, "env_file", None)
+    _settings.get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        _settings.get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

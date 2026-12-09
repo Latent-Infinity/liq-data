@@ -2043,3 +2043,41 @@ class TestOneVenueOneStorageKey:
             )
 
         provider.fetch_bars.assert_called_once()
+
+
+class TestStorageKeySegmentTraversal:
+    """A key segment must not steer the store away from what the guard classified."""
+
+    @pytest.mark.parametrize(
+        ("provider", "symbol", "timeframe"),
+        [
+            ("tradestation", "../databento/SPY", "1d"),
+            ("tradestation", "QQQ/../SPY", "1d"),
+            ("tradestation", "..", "1d"),
+            ("tradestation", "", "1d"),
+            ("tradestation", "/abs/SPY", "1d"),
+            ("tradestation", "SPY\\..\\QQQ", "1d"),
+            ("tradestation", "SPY\0", "1d"),
+            ("../databento", "SPY", "1d"),
+            ("tradestation", "SPY", "../../x"),
+        ],
+    )
+    def test_load_refuses_before_guard_and_store(
+        self, tmp_path: Path, provider: str, symbol: str, timeframe: str
+    ) -> None:
+        ds = DataService(data_root=tmp_path)
+        with (
+            patch.object(ds, "_lockbox_guard") as guard,
+            patch.object(ds, "_store") as store,
+            pytest.raises(ValueError, match="invalid storage key segment"),
+        ):
+            ds.load(provider, symbol, timeframe, purpose="dev_smoke", arm_id="a")
+        assert store.method_calls == []
+        assert guard.method_calls == []
+
+    @pytest.mark.parametrize("symbol", ["BRK.B", "BF.B", "EUR_USD", "ES.c.0"])
+    def test_dotted_and_underscored_symbols_remain_valid(self, tmp_path: Path, symbol: str) -> None:
+        ds = DataService(data_root=tmp_path)
+        assert ds._storage_key("databento", symbol, "1d") == (
+            f"databento/{key_builder.bars(symbol, '1d')}"
+        )

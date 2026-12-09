@@ -139,6 +139,14 @@ class _TextExtractor(HTMLParser):
     def handle_data(self, data: str) -> None:
         self.parts.append(data)
 
+    def parse_html_declaration(self, i: int) -> int:
+        # The tokenizer consumes comments and quoted attributes before dispatching declarations.
+        if self.rawdata.startswith("<![", i):
+            match = _MARKED_SECTION_START_RE.match(self.rawdata, i)
+            name = match.group(1)[:80] if match else ""
+            raise EdgarMarkupError(f"unsupported EDGAR marked section '<![{name}'")
+        return super().parse_html_declaration(i)
+
 
 @dataclass(frozen=True, slots=True)
 class EdgarCorporateAction:
@@ -175,9 +183,7 @@ def _plain_text(raw: str) -> str:
     try:
         parser.feed(raw)
     except AssertionError as exc:
-        match = _MARKED_SECTION_START_RE.search(raw)
-        marker = f"<![{match.group(1)}" if match else "unidentified marked section"
-        raise EdgarMarkupError(f"unsupported EDGAR marked section {marker!r}") from exc
+        raise EdgarMarkupError("unsupported EDGAR markup") from exc
     return " ".join(" ".join(parser.parts).split())
 
 

@@ -315,6 +315,23 @@ def _summarize_bar_coverage(
     )
 
 
+def _require_safe_key_segments(*segments: str) -> None:
+    """Refuse provider/symbol/timeframe values that are not one path segment.
+
+    The lockbox guard classifies the raw strings while the store reads the
+    joined path, so a segment like ``../databento/SPY`` would let the guard
+    check one dataset and the store read another. Dots inside a segment
+    (``BRK.B``) stay legal; separators, ``..``, NUL and empties do not.
+    """
+    for segment in segments:
+        if (
+            not isinstance(segment, str)
+            or segment in ("", ".", "..")
+            or any(c in segment for c in ("/", "\\", "\0"))
+        ):
+            raise ValueError(f"invalid storage key segment: {segment!r}")
+
+
 class DataService:
     """Programmatic API for liq-data operations.
 
@@ -431,6 +448,7 @@ class DataService:
         previously hold for a provider outside the mapping, however correct the
         declaration was.
         """
+        _require_safe_key_segments(provider, symbol, *(() if timeframe is None else (timeframe,)))
         declared_purpose = _require_declared_purpose(purpose, "this read")
         if asset_class == "short_interest_book":
             if provider.lower() != "tradestation":
@@ -521,7 +539,13 @@ class DataService:
 
     def _storage_key(self, provider: str, symbol: str, timeframe: str) -> str:
         """Build storage key for bars via provider/key_builder."""
-        return f"{provider}/{key_builder.bars(symbol, timeframe)}"
+        _require_safe_key_segments(provider, symbol, timeframe)
+        key = f"{provider}/{key_builder.bars(symbol, timeframe)}"
+        # Defense in depth: the key must resolve inside this provider's tree.
+        provider_root = (self._data_root / provider).resolve()
+        if not (self._data_root / key).resolve().is_relative_to(provider_root):
+            raise ValueError(f"storage key {key!r} escapes provider root {provider!r}")
+        return key
 
     @staticmethod
     def _assert_storage_key_holds_one_venue(

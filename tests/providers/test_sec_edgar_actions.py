@@ -409,6 +409,7 @@ June 14, 2024 to shareholders of record on May 31, 2024.
     def test_unsupported_marked_section_fails_closed_with_bounded_context(self) -> None:
         submission = """\
 <DOCUMENT><TYPE>8-K<TEXT><html><body>
+<!-- Example markup: <![CDATA[ -->
 <![UNSUPPORTED proprietary-control-data]]>
 No action.
 </body></html></TEXT></DOCUMENT>
@@ -427,6 +428,36 @@ No action.
             )
 
         assert "proprietary-control-data" not in str(exc_info.value)
+
+    def test_marked_section_literal_inside_html_comment_is_ignored(self) -> None:
+        def parse(submission: str) -> list[dict[str, object]]:
+            return _parse(
+                submission,
+                symbol="AAPL",
+                cik="0000320193",
+                accession="0000320193-20-000060",
+                filed=date(2020, 7, 30),
+            )
+
+        commented = AAPL_2020_SUBMISSION.replace(
+            "Apple's Board", "<!-- Example markup: <![CDATA[ -->Apple's Board"
+        )
+        assert parse(commented) == parse(AAPL_2020_SUBMISSION)
+
+    @pytest.mark.parametrize("marker", ["CDATA[hidden action]]>", "CDATA[", "X" * 1000, "UNKNOWN"])
+    def test_marked_sections_fail_closed_even_when_unterminated_or_long(self, marker: str) -> None:
+        submission = f"<DOCUMENT><TYPE>8-K<TEXT><![{marker}</TEXT></DOCUMENT>"
+
+        with pytest.raises(EdgarMarkupError, match="unsupported EDGAR marked section") as exc_info:
+            _parse(
+                submission,
+                symbol="AAPL",
+                cik="0000320193",
+                accession="0000320193-20-000060",
+                filed=date(2020, 7, 30),
+            )
+
+        assert len(str(exc_info.value)) < 200
 
 
 class TestProviderIntegration:

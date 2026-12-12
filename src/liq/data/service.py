@@ -176,6 +176,13 @@ from liq.data.timestamp_domain import (
     TimestampDomainRefused,
 )
 from liq.store import key_builder
+from liq.store.bounded_parquet import (
+    ParquetProjection,
+    PinnedParquetRead,
+    PinnedReadLimits,
+    PinnedReadRefused,
+    read_pinned_parquet,
+)
 from liq.store.parquet import ParquetStore
 from liq.store.timestamp_metadata import (
     PinnedParquetFile,
@@ -1114,6 +1121,178 @@ class DataService:
         counts = Counter(value.isoformat() for value in timestamps["timestamp"].dt.date())
         return StoredTimestampAudit(
             coverage=coverage, utc_date_counts=tuple(sorted(counts.items()))
+        )
+
+    def read_pinned_window(
+        self,
+        provider: str,
+        symbol: str,
+        timeframe: str,
+        *,
+        expected: TimestampFileMetadata,
+        projection: ParquetProjection,
+        limits: PinnedReadLimits,
+        clock_ns: Callable[[], int],
+        terminal_window: tuple[datetime, datetime] | None,
+        purpose: str | None,
+        arm_id: str,
+    ) -> PinnedParquetRead:
+        """Guard one exact half-open UTC read of a pinned file, then hand it to the store.
+
+        Every check precedes the ledger append and the store call:
+
+        - the declaration, the record types, and the file's binding to the declared key;
+        - every declared row group lies in ``[start_inclusive, end_exclusive)``, because
+          decoding a file with rows outside the interval would read past the guarded period;
+        - the interval touches neither ``terminal_window`` nor the dataset's program lockbox,
+          for every purpose including ``dev_smoke``. ``terminal_window`` is a required
+          half-open UTC interval; ``None`` means UNBOUND and refuses;
+        - a provider with no dataset in the active ledger is refused for every purpose, so no
+          read proceeds without a ledger lockbox boundary.
+
+        The lockbox guard then checks and logs the UTC dates the interval touches; the
+        exclusive end never reaches its own date. Date-based reads are unchanged.
+        """
+        declared = _require_declared_purpose(purpose, "DataService.read_pinned_window")
+        key = self._storage_key(provider, symbol, timeframe)
+        return self._read_pinned(
+            self._data_root,
+            lambda path: path.startswith(key + "/"),
+            provider,
+            symbol,
+            timeframe,
+            expected=expected,
+            projection=projection,
+            limits=limits,
+            clock_ns=clock_ns,
+            terminal_window=terminal_window,
+            purpose=declared,
+            arm_id=arm_id,
+        )
+
+    def _read_pinned(
+        self,
+        root: Path,
+        binds: Callable[[str], bool],
+        provider: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        expected: TimestampFileMetadata,
+        projection: ParquetProjection,
+        limits: PinnedReadLimits,
+        clock_ns: Callable[[], int],
+        terminal_window: tuple[datetime, datetime] | None,
+        purpose: str,
+        arm_id: str,
+    ) -> PinnedParquetRead:
+        """Shared pinned-read admission; every check precedes the ledger append and store call."""
+        if (
+            type(expected) is not TimestampFileMetadata
+            or type(projection) is not ParquetProjection
+            or type(limits) is not PinnedReadLimits
+            or not callable(clock_ns)
+        ):
+            raise PinnedReadRefused("invalid_contract")
+        projection.__post_init__()
+        limits.__post_init__()
+        path = expected.identity.path
+        if (
+            not binds(path)
+            or "\\" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+        ):
+            raise PinnedReadRefused("invalid_contract")
+        start = projection.start_inclusive.astimezone(UTC)
+        end = projection.end_exclusive.astimezone(UTC)
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        lower_ns = (start - epoch) // timedelta(microseconds=1) * 1_000
+        upper_ns = (end - epoch) // timedelta(microseconds=1) * 1_000
+        if any(g.minimum_ns < lower_ns or g.maximum_ns >= upper_ns for g in expected.row_groups):
+            raise PinnedReadRefused("invalid_contract")
+        if (
+            type(terminal_window) is not tuple  # None is UNBOUND and refuses here
+            or len(terminal_window) != 2
+            or any(
+                not isinstance(bound, datetime) or bound.utcoffset() != timedelta(0)
+                for bound in terminal_window
+            )
+            or terminal_window[0] >= terminal_window[1]
+        ):
+            raise PinnedReadRefused("invalid_contract")
+        if start < terminal_window[1] and terminal_window[0] < end:
+            raise LockboxViolationError(f"exact read [{start}, {end}) overlaps the terminal window")
+        last_day = (end - timedelta(microseconds=1)).date()
+        dataset = self.lockbox_guard.classify_read(provider, symbol)
+        if dataset is None:
+            raise LockboxViolationError(
+                f"provider '{provider}' maps to no dataset of ledger "
+                f"'{self.lockbox_guard.ledger.version}'; with no ledger lockbox boundary the "
+                "read is refused for every purpose"
+            )
+        lockbox_start = self.lockbox_guard.ledger.datasets[dataset].lockbox_start
+        if lockbox_start is not None and last_day >= lockbox_start:
+            raise LockboxViolationError(
+                f"exact read [{start}, {end}) on '{dataset}' touches the program lockbox "
+                f"(starts {lockbox_start}); refused for every purpose"
+            )
+        self._guard_research_read(
+            provider,
+            symbol,
+            start.date(),
+            last_day,
+            purpose=purpose,
+            arm_id=arm_id,
+            final_portfolio_review=False,
+            timeframe=timeframe,
+        )
+        return read_pinned_parquet(root, expected, projection, limits, clock_ns=clock_ns)
+
+    def read_pinned_path(
+        self,
+        provider: str,
+        symbol: str,
+        *,
+        source_root: Path,
+        source_path: str,
+        expected: TimestampFileMetadata,
+        projection: ParquetProjection,
+        limits: PinnedReadLimits,
+        clock_ns: Callable[[], int],
+        terminal_window: tuple[datetime, datetime] | None,
+        purpose: str | None,
+        arm_id: str,
+    ) -> PinnedParquetRead:
+        """Path-bound :meth:`read_pinned_window`: one explicitly bound file under ``source_root``.
+
+        ``source_root`` is an absolute path with no ``..`` part. ``source_path`` is a canonical
+        relative path that ``expected.identity.path`` must equal. Neither has a default. The
+        checks, guard, ledger append and store call run in :meth:`read_pinned_window`'s order.
+        A provider with no dataset in the active ledger is refused for every purpose, so no read
+        proceeds without a ledger lockbox boundary. Symlinked components are refused by the
+        store's anchored no-follow open. A bound path authorizes no source read.
+        """
+        declared = _require_declared_purpose(purpose, "DataService.read_pinned_path")
+        if (
+            not isinstance(source_root, Path)
+            or not source_root.is_absolute()
+            or ".." in source_root.parts
+            or type(source_path) is not str
+        ):
+            raise PinnedReadRefused("invalid_contract")
+        return self._read_pinned(
+            source_root,
+            lambda path: path == source_path,
+            provider,
+            symbol,
+            None,
+            expected=expected,
+            projection=projection,
+            limits=limits,
+            clock_ns=clock_ns,
+            terminal_window=terminal_window,
+            purpose=declared,
+            arm_id=arm_id,
         )
 
     def list_symbols(self, provider: str | None = None) -> list[dict[str, str]]:

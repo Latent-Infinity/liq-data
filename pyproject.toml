@@ -46,6 +46,8 @@ dependencies = [
     "fredapi>=0.5.2",
     "pandas>=3.0.3",
     "databento>=0.59",
+    # Imported directly; databento only pulls it in below Python 3.14.
+    "zstandard>=0.25",
     "exchange-calendars>=4.5",
     "filelock>=3.20",
 ]

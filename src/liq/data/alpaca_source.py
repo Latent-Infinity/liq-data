@@ -7,6 +7,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictStr,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -75,6 +76,42 @@ class AlpacaCaptureRefused(ValueError):
     def __init__(self, reason: str, status_code: int | None = None) -> None:
         super().__init__(reason)
         self.status_code = status_code
+
+
+class AlpacaBenchmarkMinutesRequest(BaseModel):
+    """Fixed raw SIP benchmark bars with symbol mapping disabled."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        strict=True,
+        extra="forbid",
+        revalidate_instances="always",
+        hide_input_in_errors=True,
+    )
+
+    symbol: Literal["SPY"] = "SPY"
+    start: Literal["2021-01-01T00:00:00Z"] = "2021-01-01T00:00:00Z"
+    end: Literal["2021-07-31T23:59:00Z"] = "2021-07-31T23:59:00Z"
+    timeframe: Literal["1Min"] = "1Min"
+    adjustment: Literal["raw"] = "raw"
+    asof: Literal["-"] = "-"
+    feed: Literal["sip"] = "sip"
+    currency: Literal["USD"] = "USD"
+    sort: Literal["asc"] = "asc"
+    limit: Annotated[int, Field(strict=True, ge=10000, le=10000)] = 10000
+    max_pages: Annotated[int, Field(strict=True, ge=64, le=64)] = 64
+    max_response_bytes: Annotated[int, Field(strict=True, ge=4194304, le=4194304)] = 4194304
+
+
+def validate_benchmark_minutes_request(
+    request: AlpacaBenchmarkMinutesRequest,
+) -> AlpacaBenchmarkMinutesRequest:
+    if type(request) is not AlpacaBenchmarkMinutesRequest:
+        raise AlpacaCaptureRefused("benchmark_minutes_scope")
+    try:
+        return AlpacaBenchmarkMinutesRequest.model_validate(request)
+    except ValidationError:
+        raise AlpacaCaptureRefused("benchmark_minutes_scope") from None
 
 
 class AlpacaCorporateActionsRequest(BaseModel):

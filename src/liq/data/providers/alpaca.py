@@ -27,6 +27,7 @@ from liq.data.alpaca_announcement_source import (
     AlpacaAnnouncementDailyRequest,
     validate_announcement_request,
 )
+from liq.data.alpaca_benchmark_capture import _BenchmarkGuard
 from liq.data.alpaca_event_basis_source import (
     AlpacaEventBasisDailyRequest,
     validate_event_basis_request,
@@ -38,10 +39,12 @@ from liq.data.alpaca_momentum_source import (
 from liq.data.alpaca_source import (
     SOURCE_PAGE_TIMEOUT_SECONDS,
     AlpacaBarsRequest,
+    AlpacaBenchmarkMinutesRequest,
     AlpacaCalendarRequest,
     AlpacaCaptureRefused,
     AlpacaCorporateActionsRequest,
     AlpacaDailyFixtureRequest,
+    validate_benchmark_minutes_request,
 )
 from liq.data.exceptions import (
     AuthenticationError,
@@ -348,6 +351,7 @@ class AlpacaProvider(BaseProvider):
     def fetch_source_page(
         self,
         request: AlpacaBarsRequest
+        | AlpacaBenchmarkMinutesRequest
         | AlpacaCorporateActionsRequest
         | AlpacaActionSchemaRequest
         | AlpacaDailyFixtureRequest
@@ -361,6 +365,9 @@ class AlpacaProvider(BaseProvider):
         page_token: str | None,
         on_http_attempt: Callable[[], None] | None = None,
     ) -> bytes:
+        benchmark = isinstance(request, AlpacaBenchmarkMinutesRequest)
+        if isinstance(request, AlpacaBenchmarkMinutesRequest):
+            request = validate_benchmark_minutes_request(request)
         if isinstance(request, AlpacaActionSchemaRequest):
             request = validate_action_schema_request(request)
             if page_token is not None:
@@ -373,7 +380,24 @@ class AlpacaProvider(BaseProvider):
             request = AlpacaMomentumCalendarRequest.model_validate(request)
         elif isinstance(request, AlpacaMomentumDailyRequest):
             request = AlpacaMomentumDailyRequest.model_validate(request)
-        if isinstance(
+        if isinstance(request, AlpacaBenchmarkMinutesRequest):
+            url = "https://data.alpaca.markets/v2/stocks/bars"
+            params: dict[str, Any] = request.model_dump(
+                include={
+                    "start",
+                    "end",
+                    "timeframe",
+                    "adjustment",
+                    "asof",
+                    "feed",
+                    "currency",
+                    "limit",
+                    "sort",
+                }
+            )
+            params["symbols"] = request.symbol
+            max_bytes = request.max_response_bytes
+        elif isinstance(
             request,
             (
                 AlpacaCalendarRequest,
@@ -390,7 +414,7 @@ class AlpacaProvider(BaseProvider):
             max_bytes = request.max_response_bytes
         elif isinstance(request, (AlpacaCorporateActionsRequest, AlpacaActionSchemaRequest)):
             url = f"{self.DATA_BASE_URL}/v1/corporate-actions"
-            params: dict[str, Any] = {
+            params = {
                 "symbols": ",".join(request.symbols),
                 "start": request.start.isoformat(),
                 "end": request.end.isoformat(),
@@ -450,6 +474,8 @@ class AlpacaProvider(BaseProvider):
                 raise AlpacaCaptureRefused("invalid_page_token")
             params["page_token"] = page_token
 
+        if benchmark and type(on_http_attempt) is not _BenchmarkGuard:
+            raise AlpacaCaptureRefused("benchmark_guard_required")
         headers = {
             "APCA-API-KEY-ID": self._api_key,
             "APCA-API-SECRET-KEY": self._api_secret,
@@ -465,6 +491,8 @@ class AlpacaProvider(BaseProvider):
 
         async def read_page() -> bytes:
             transport = self._source_transport
+            if benchmark and transport is None:
+                transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
             if on_http_attempt is not None:
                 transport = _AttemptTransport(
                     transport or httpx.AsyncHTTPTransport(retries=0), on_http_attempt
@@ -474,6 +502,7 @@ class AlpacaProvider(BaseProvider):
                     timeout=httpx.Timeout(SOURCE_PAGE_TIMEOUT_SECONDS),
                     follow_redirects=False,
                     transport=transport,
+                    trust_env=not benchmark,
                 ) as client,
                 client.stream(
                     "GET",
@@ -500,10 +529,16 @@ class AlpacaProvider(BaseProvider):
         try:
             return asyncio.run(asyncio.wait_for(read_page(), timeout=SOURCE_PAGE_TIMEOUT_SECONDS))
         except TimeoutError as exc:
+            if benchmark:
+                raise AlpacaCaptureRefused("request_deadline") from None
             raise AlpacaCaptureRefused("request_deadline") from exc
         except AlpacaCaptureRefused:
             raise
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, UnicodeError) as exc:
+            if benchmark:
+                raise AlpacaCaptureRefused("transport_error") from None
+            if isinstance(exc, UnicodeError):
+                raise
             raise AlpacaCaptureRefused("transport_error") from exc
 
     def list_instruments(self, asset_class: str | None = None) -> pl.DataFrame:  # noqa: ARG002

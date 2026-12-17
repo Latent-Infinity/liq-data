@@ -198,6 +198,18 @@ INTRADAY_CAMPAIGN_LEDGER_V1 = LockboxLedger(
     ),
 )
 
+MST_IEX_LEDGER_V1 = LockboxLedger(
+    version="mst_iex_v1",
+    datasets=MappingProxyType(
+        {
+            "alpaca_mst_iex_live_trades": FoldWindows(
+                forward_accrual_start=date(2026, 12, 17),
+                allowed_purposes=frozenset({"forward_accrual"}),
+            ),
+        }
+    ),
+)
+
 CLASSICAL_RANKER_REFERENCE_LEDGER_V1 = LockboxLedger(
     version="classical_ranker_reference_v1.0",
     datasets=MappingProxyType(
@@ -368,6 +380,10 @@ def resolve_dataset(
     are not fold-governed).
     """
     provider = provider.lower()
+    if data_kind == "mst_iex_live_trades":
+        if provider == "alpaca" and asset_class == "equity":
+            return "alpaca_mst_iex_live_trades"
+        return None
     if data_kind in {
         "ranker_announcement_calendar_reference",
         "ranker_announcement_daily_fixture",
@@ -424,6 +440,7 @@ def resolve_dataset(
 #: constant cannot drift away from the function it describes.
 RESOLVABLE_DATASETS = frozenset(
     {
+        "alpaca_mst_iex_live_trades",
         "alpaca_ranker_calendar_reference",
         "spy_qqq_ladder_tradestation",
         "month_end_spy_agg",
@@ -708,6 +725,11 @@ class LockboxGuard:
         cannot be checked against a fold window at all.
         """
         self._validate_declaration(purpose, arm_id, start, end)
+
+        if dataset == "alpaca_mst_iex_live_trades" and (
+            purpose != "forward_accrual" or final_portfolio_review
+        ):
+            raise LockboxViolationError("IEX live trades require ordinary forward accrual")
 
         windows = self.ledger.datasets.get(dataset)
         if windows is None:

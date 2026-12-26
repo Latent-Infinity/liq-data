@@ -11,8 +11,16 @@ import polars as pl
 import typer
 from rich.table import Table
 
-from liq.data.cli.common import TIMEFRAME_MINUTES, console
-from liq.data.settings import get_storage_key, get_store
+from liq.data.cli.common import (
+    DIAGNOSTIC_PURPOSE,
+    TIMEFRAME_MINUTES,
+    PurposeOption,
+    console,
+    load_or_exit,
+    timestamp_date_range,
+)
+from liq.data.service import DataService
+from liq.data.settings import get_storage_key
 
 logger = logging.getLogger(__name__)
 
@@ -23,17 +31,19 @@ MAX_WEEKEND_GAP_MINUTES = 5000  # ~83 hours maximum for weekend detection
 
 app = typer.Typer()
 
+VALIDATE_ARM_ID = "liq_data_validate_cli"
+
 
 @app.command("validate")
 def validate_data(
     provider: Annotated[str, typer.Argument(help="Provider (e.g., 'oanda', 'binance')")],
     symbol: Annotated[str, typer.Argument(help="Symbol (e.g., 'EUR_USD')")],
     timeframe: Annotated[str, typer.Option("--timeframe", "-t", help="Timeframe")] = "1m",
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Validate data integrity (gaps, nulls, duplicates, OHLC consistency)."""
-    store = get_store()
-    storage_key = get_storage_key(provider, symbol, timeframe)
-    if not store.exists(storage_key):
+    ds = DataService()
+    if not ds.exists(provider, symbol, timeframe):
         console.print(f"[red]Data not found: {provider}/{symbol}/{timeframe}[/red]")
         console.print(
             f"[yellow]Run: liq-data fetch {provider} {symbol} --timeframe {timeframe}[/yellow]"
@@ -42,7 +52,7 @@ def validate_data(
 
     console.print(f"\n[bold blue]Validating: {provider}/{symbol}/{timeframe}[/bold blue]\n")
 
-    df = store.read(storage_key)
+    df = load_or_exit(ds, provider, symbol, timeframe, purpose=purpose, arm_id=VALIDATE_ARM_ID)
 
     issues: list[tuple[str, str, str]] = []  # (severity, check, details)
 
@@ -149,13 +159,13 @@ def health_report(
     provider_filter: Annotated[
         str | None, typer.Option("--provider", "-p", help="Filter by provider")
     ] = None,
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Show health report for all available data."""
-    store = get_store()
-    prefix = f"{provider_filter}/" if provider_filter else ""
-    keys = store.list_keys(prefix=prefix)
+    ds = DataService()
+    entries = ds.list_symbols(provider_filter)
 
-    if not keys:
+    if not entries:
         filter_msg = f" for provider '{provider_filter}'" if provider_filter else ""
         console.print(f"[yellow]No data available{filter_msg}. Data directory is empty.[/yellow]")
         raise typer.Exit(0)
@@ -165,18 +175,11 @@ def health_report(
     # Build report data
     report_data: list[dict[str, str | int | float]] = []
 
-    for key in sorted(keys):
+    for entry in sorted(entries, key=lambda e: (e["provider"], e["symbol"], e["timeframe"])):
+        prov, sym, tf = entry["provider"], entry["symbol"], entry["timeframe"]
         try:
-            parts = key.split("/")
-            if len(parts) < 3:
-                continue
-
-            prov = parts[0]
-            sym = parts[1]
-            tf = parts[2]
-
-            df = store.read(key)
-            date_range = store.get_date_range(key)
+            df = load_or_exit(ds, prov, sym, tf, purpose=purpose, arm_id=VALIDATE_ARM_ID)
+            date_range = timestamp_date_range(df)
 
             # Calculate health metrics
             null_count = sum(df[col].null_count() for col in df.columns)
@@ -205,7 +208,7 @@ def health_report(
             )
 
         except (pl.exceptions.ComputeError, pl.exceptions.SchemaError, OSError) as e:
-            logger.debug("Skipping key %s: %s", key, e)
+            logger.debug("Skipping key %s/%s/%s: %s", prov, sym, tf, e)
             continue
 
     if not report_data:
@@ -252,12 +255,13 @@ def audit_data(
     symbol: Annotated[str, typer.Argument(help="Symbol (e.g., 'EUR_USD')")],
     timeframe: Annotated[str, typer.Option("--timeframe", "-t", help="Timeframe")] = "1m",
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would be done")] = False,
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Audit data quality: detect gaps, nulls, and anomalies."""
-    store = get_store()
+    ds = DataService()
     storage_key = get_storage_key(provider, symbol, timeframe)
 
-    if not store.exists(storage_key):
+    if not ds.exists(provider, symbol, timeframe):
         console.print(f"[red]Data not found: {provider}/{symbol}/{timeframe}[/red]")
         raise typer.Exit(1)
 
@@ -268,7 +272,7 @@ def audit_data(
 
     console.print(f"\n[bold blue]Audit: {provider}/{symbol}/{timeframe}[/bold blue]\n")
 
-    df = store.read(storage_key)
+    df = load_or_exit(ds, provider, symbol, timeframe, purpose=purpose, arm_id=VALIDATE_ARM_ID)
 
     # Quality metrics table
     quality_table = Table(title="Quality Metrics")

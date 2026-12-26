@@ -16,8 +16,9 @@ Features:
 import logging
 import random
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
 import httpx
@@ -77,6 +78,12 @@ class TradeStationProvider(BaseProvider):
     AUTHORIZE_URL = "https://signin.tradestation.com/authorize"
     DEFAULT_AUDIENCE = "https://api.tradestation.com"
     DEFAULT_SCOPE = "openid profile offline_access MarketData ReadAccount Trade"
+
+    # Bare labels formerly rewritten to continuous futures; several are also
+    # equity tickers (CL = Colgate-Palmolive, ES = Eversource), so they are refused.
+    AMBIGUOUS_BARE_FUTURES_ROOTS = frozenset(
+        {"ES", "NQ", "CL", "GC", "SI", "ZB", "ZN", "ZS", "ZC", "ZW"}
+    )
 
     # Timeframe to TradeStation unit/interval mapping
     TIMEFRAME_MAP = {
@@ -143,6 +150,8 @@ class TradeStationProvider(BaseProvider):
 
         # HTTP client created lazily
         self._client: httpx.Client | None = None
+        # What "now" is for the live-window cap; replaceable in tests only.
+        self._clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def _get_client(self) -> httpx.Client:
         """Get or create the HTTP client."""
@@ -413,22 +422,28 @@ class TradeStationProvider(BaseProvider):
     def _normalize_symbol(self, symbol: str) -> str:
         """Normalize symbol for TradeStation API.
 
-        For continuous futures, prefix with @.
-        Stock symbols are used as-is.
+        Stock symbols are upper-cased. Continuous futures must be requested
+        explicitly as ``@ROOT`` (e.g. ``@ES``); a bare label is never rewritten.
 
         Args:
             symbol: Input symbol
 
         Returns:
             Normalized symbol for API calls
+
+        Raises:
+            ProviderError: If ``symbol`` is a bare label in
+                ``AMBIGUOUS_BARE_FUTURES_ROOTS``.
         """
-        # Common continuous futures symbols
-        continuous_futures = ["ES", "NQ", "CL", "GC", "SI", "ZB", "ZN", "ZS", "ZC", "ZW"]
-
-        if symbol.upper() in continuous_futures:
-            return f"@{symbol.upper()}"
-
-        return symbol.upper()
+        upper = symbol.upper()
+        if upper in self.AMBIGUOUS_BARE_FUTURES_ROOTS:
+            raise ProviderError(
+                f"TradeStation symbol {upper!r} is refused: bare labels are never rewritten "
+                "to continuous futures. TradeStation continuous futures need an explicit "
+                f"'@{upper}' and a governance classification. Equity access under this label "
+                "is quarantined."
+            )
+        return upper
 
     def fetch_bars(
         self,
@@ -553,12 +568,14 @@ class TradeStationProvider(BaseProvider):
         """
         if not symbols:
             raise ValueError("symbols must be non-empty")
+        # Refuse the whole list before any request (token refresh or earlier batch).
+        api_symbols = [self._normalize_symbol(s) for s in symbols]
         self._ensure_authenticated()
 
         rows: list[dict] = []
         batch_size = 100
-        for i in range(0, len(symbols), batch_size):
-            batch = [self._normalize_symbol(s) for s in symbols[i : i + batch_size]]
+        for i in range(0, len(api_symbols), batch_size):
+            batch = api_symbols[i : i + batch_size]
             data = self._make_request_with_backoff(
                 "GET", f"/marketdata/quotes/{','.join(batch)}", {}
             )
@@ -587,6 +604,121 @@ class TradeStationProvider(BaseProvider):
             "previous_close": pl.Float64,
         }
         return pl.DataFrame(rows, schema=schema)
+
+    def fetch_live_minute_bars(
+        self, symbol: str, *, barsback: int, sessions: Literal["regular", "all"] = "regular"
+    ) -> pl.DataFrame:
+        """The latest ``barsback`` 1-minute bars, always ending now, for a live reader.
+
+        No date parameter exists, and ``barsback`` may not exceed the regular
+        minutes from the previous session's open to now: a live reader sees the
+        current and previous session and nothing older. With ``sessions="all"``
+        the template is the extended key's (pre- and post-market included) and the
+        cap counts both sessions' 04:00-20:00 New York minutes. Nothing is written
+        to a store and no request is retried, so a rate limit surfaces at once.
+
+        Returns columns ``bar_end`` (TradeStation's own bar-end timestamp, UTC),
+        ``open``, ``high``, ``low``, ``close``, ``volume`` (exact strings as sent),
+        ``bar_status`` and ``is_realtime``.
+
+        Raises:
+            ValueError: ``barsback`` is not positive or exceeds the window.
+            RateLimitError: the venue throttled the request.
+            ProviderError: the request failed, or a bar lacks a field.
+        """
+        from liq.data.calendar import (
+            all_session_minutes,
+            extended_live_window_start,
+            trading_sessions_window,
+        )
+        from liq.data.extended_hours import SESSION_TEMPLATES
+        from liq.data.session_clock import regular_session_minutes
+
+        templates = {"regular": "Default", "all": SESSION_TEMPLATES["tradestation_extended"]}
+        if sessions not in templates:
+            raise ValueError(f"sessions must be 'regular' or 'all', got {sessions!r}")
+        if barsback <= 0:
+            raise ValueError(f"barsback must be positive, got {barsback}")
+        now = self._clock().astimezone(UTC).replace(second=0, microsecond=0)
+        start, _ = trading_sessions_window(now, 2)
+        if sessions == "all":
+            opened = extended_live_window_start(now)
+            window, scope = len(all_session_minutes(opened, now)), "extended (04:00-20:00 ET)"
+        else:
+            window, scope = len(regular_session_minutes(start, now)), "regular"
+        if barsback > window:
+            raise ValueError(
+                f"barsback {barsback} exceeds the {window} minutes of the current and "
+                f"previous {scope} session; a live read reaches no further back"
+            )
+        data = self._make_request(
+            "GET",
+            f"/marketdata/barcharts/{self._normalize_symbol(symbol)}",
+            {
+                "interval": "1",
+                "unit": "Minute",
+                "barsback": str(barsback),
+                "sessiontemplate": templates[sessions],
+            },
+        )
+        rows = []
+        for bar in data.get("Bars", []):
+            try:
+                rows.append(
+                    {
+                        "bar_end": datetime.fromisoformat(bar["TimeStamp"]).astimezone(UTC),
+                        "open": str(bar["Open"]),
+                        "high": str(bar["High"]),
+                        "low": str(bar["Low"]),
+                        "close": str(bar["Close"]),
+                        "volume": str(bar["TotalVolume"]),
+                        "bar_status": str(bar["BarStatus"]),
+                        "is_realtime": bool(bar["IsRealtime"]),
+                    }
+                )
+            except KeyError as missing:
+                raise ProviderError(f"a live bar for {symbol} lacks {missing}") from None
+        schema = {
+            "bar_end": pl.Datetime("us", "UTC"),
+            "open": pl.Utf8,
+            "high": pl.Utf8,
+            "low": pl.Utf8,
+            "close": pl.Utf8,
+            "volume": pl.Utf8,
+            "bar_status": pl.Utf8,
+            "is_realtime": pl.Boolean,
+        }
+        return pl.DataFrame(rows, schema=schema)
+
+    def fetch_live_quote(self, symbol: str) -> dict[str, Any]:
+        """The current two-sided quote: bid, ask, last, trade time, halt and delay flags.
+
+        Prices are the exact strings sent. ``is_halted`` and ``is_delayed`` are
+        ``None`` when the venue omits them, never assumed false. Nothing is
+        written to a store and no request is retried.
+
+        Raises:
+            RateLimitError: the venue throttled the request.
+            ProviderError: no quote, or a quote missing a side or its trade time.
+        """
+        data = self._make_request("GET", f"/marketdata/quotes/{self._normalize_symbol(symbol)}")
+        quotes = data.get("Quotes") or []
+        if not quotes:
+            raise ProviderError(f"no quote for {symbol}")
+        quote = quotes[0]
+        missing = [k for k in ("Bid", "Ask", "Last", "TradeTime") if quote.get(k) in (None, "")]
+        if missing:
+            raise ProviderError(f"the quote for {symbol} lacks {', '.join(missing)}")
+        flags = quote.get("MarketFlags") or {}
+        return {
+            "symbol": str(quote.get("Symbol", symbol)),
+            "bid": str(quote["Bid"]),
+            "ask": str(quote["Ask"]),
+            "last": str(quote["Last"]),
+            "trade_time": datetime.fromisoformat(quote["TradeTime"]).astimezone(UTC),
+            "is_halted": flags.get("IsHalted"),
+            "is_delayed": flags.get("IsDelayed"),
+        }
 
     def list_instruments(self, asset_class: str | None = None) -> pl.DataFrame:
         """List available instruments from TradeStation.

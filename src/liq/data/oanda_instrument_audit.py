@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,7 +31,7 @@ class _AuditDirectory:
 
 
 @contextmanager
-def _claim_directory(path: Path) -> Iterator[_AuditDirectory]:
+def _claim_directory(path: Path) -> Generator[_AuditDirectory]:
     """Pin a no-follow directory chain and sync every newly created entry."""
     path = path.absolute()
     with ExitStack() as handles:

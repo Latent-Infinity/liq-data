@@ -34,7 +34,7 @@ import functools
 import logging
 import time
 from collections.abc import Callable, Coroutine
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar, cast
 
 # Type variables for decorated function return types
 F = TypeVar("F", bound=Callable[..., Any])
@@ -91,7 +91,7 @@ def retry(
                     if attempt > 0:
                         logger.info(
                             "retry succeeded function=%s attempt=%d",
-                            func.__name__,
+                            func.__name__,  # ty: ignore[unresolved-attribute]  # F is bound to Callable, which declares no __name__
                             attempt + 1,
                         )
                     return result
@@ -103,7 +103,7 @@ def retry(
                     if attempt == max(1, max_retries) - 1:
                         logger.error(
                             "retry exhausted function=%s max_retries=%d error=%s",
-                            func.__name__,
+                            func.__name__,  # ty: ignore[unresolved-attribute]  # F is bound to Callable, which declares no __name__
                             max_retries,
                             str(e),
                         )
@@ -114,7 +114,7 @@ def retry(
 
                     logger.warning(
                         "retry attempt function=%s attempt=%d max_retries=%d delay=%.2f error=%s",
-                        func.__name__,
+                        func.__name__,  # ty: ignore[unresolved-attribute]  # F is bound to Callable, which declares no __name__
                         attempt + 1,
                         max_retries,
                         delay,
@@ -127,7 +127,7 @@ def retry(
             if last_exception:
                 raise last_exception
 
-        return wrapper  # type: ignore[return-value]
+        return cast(F, wrapper)
 
     return decorator
 

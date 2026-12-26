@@ -15,6 +15,12 @@ from liq.data.exceptions import (
 )
 from liq.data.providers.tradestation import TradeStationProvider
 
+AMBIGUOUS_BARE_FUTURES_ROOTS = ("ES", "NQ", "CL", "GC", "SI", "ZB", "ZN", "ZS", "ZC", "ZW")
+AMBIGUOUS_BARE_FUTURES_LABELS = [
+    *AMBIGUOUS_BARE_FUTURES_ROOTS,
+    *(root.lower() for root in AMBIGUOUS_BARE_FUTURES_ROOTS),
+]
+
 
 @pytest.fixture
 def tradestation_provider() -> TradeStationProvider:
@@ -331,12 +337,75 @@ class TestTradeStationProviderSymbolNormalization:
         assert tradestation_provider._normalize_symbol("AAPL") == "AAPL"
         assert tradestation_provider._normalize_symbol("MSFT") == "MSFT"
 
-    def test_normalize_futures_symbol(self, tradestation_provider: TradeStationProvider) -> None:
-        """Test futures symbol normalization."""
-        # Continuous futures symbol
-        assert tradestation_provider._normalize_symbol("ES") == "@ES"
-        # Specific contract
-        assert tradestation_provider._normalize_symbol("ESZ24") == "ESZ24"
+    def test_lowercase_symbol_is_upper_cased(
+        self, tradestation_provider: TradeStationProvider
+    ) -> None:
+        assert tradestation_provider._normalize_symbol("aapl") == "AAPL"
+
+    @pytest.mark.parametrize("symbol", ["CLX", "EIX", "MET", "ESZ24"])
+    def test_other_symbols_pass_unchanged(
+        self, tradestation_provider: TradeStationProvider, symbol: str
+    ) -> None:
+        assert tradestation_provider._normalize_symbol(symbol) == symbol
+
+    @pytest.mark.parametrize("symbol", ["@ES", "@CL", "@MBT"])
+    def test_explicit_continuous_futures_pass_unchanged(
+        self, tradestation_provider: TradeStationProvider, symbol: str
+    ) -> None:
+        assert tradestation_provider._normalize_symbol(symbol) == symbol
+
+    def test_ambiguous_roots_are_exactly_the_ten_former_continuous_roots(self) -> None:
+        expected = frozenset(AMBIGUOUS_BARE_FUTURES_ROOTS)
+        assert expected == TradeStationProvider.AMBIGUOUS_BARE_FUTURES_ROOTS
+
+    @pytest.mark.parametrize("symbol", AMBIGUOUS_BARE_FUTURES_LABELS)
+    def test_bare_futures_root_is_refused(
+        self, tradestation_provider: TradeStationProvider, symbol: str
+    ) -> None:
+        with pytest.raises(ProviderError, match=rf"'{symbol.upper()}'.*never rewritten"):
+            tradestation_provider._normalize_symbol(symbol)
+
+    @pytest.mark.parametrize("symbol", AMBIGUOUS_BARE_FUTURES_LABELS)
+    def test_fetch_bars_refuses_bare_root_before_any_request(
+        self,
+        tradestation_provider: TradeStationProvider,
+        mock_token_response: dict,
+        symbol: str,
+    ) -> None:
+        with respx.mock(assert_all_called=False) as router:
+            token = router.post("https://signin.tradestation.com/oauth/token").mock(
+                return_value=httpx.Response(200, json=mock_token_response)
+            )
+            bars = router.get(url__regex=r".*/marketdata/barcharts/.*").mock(
+                return_value=httpx.Response(200, json={"Bars": []})
+            )
+            with pytest.raises(ProviderError, match="never rewritten"):
+                tradestation_provider.fetch_bars(symbol, date(2024, 1, 15), date(2024, 1, 15))
+
+        assert token.call_count == 0
+        assert bars.call_count == 0
+        assert router.calls.call_count == 0
+
+    @respx.mock
+    def test_fetch_bars_requests_explicit_continuous_futures_path(
+        self,
+        tradestation_provider: TradeStationProvider,
+        mock_bars_response: dict,
+        mock_token_response: dict,
+    ) -> None:
+        respx.post("https://signin.tradestation.com/oauth/token").mock(
+            return_value=httpx.Response(200, json=mock_token_response)
+        )
+        bars = respx.get(url__regex=r".*/marketdata/barcharts/.*").mock(
+            side_effect=[
+                httpx.Response(200, json=mock_bars_response),
+                httpx.Response(200, json={"Bars": []}),
+            ]
+        )
+
+        tradestation_provider.fetch_bars("@CL", date(2024, 1, 15), date(2024, 1, 15), "1h")
+
+        assert bars.calls[0].request.url.path == "/v3/marketdata/barcharts/@CL"
 
 
 class TestTradeStationProviderRateLimiting:

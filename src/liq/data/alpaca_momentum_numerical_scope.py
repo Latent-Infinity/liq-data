@@ -4,7 +4,7 @@ import fcntl
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,7 +79,7 @@ class NumericalBinding:
 @contextmanager
 def adopt_numerical_scope(
     contract_path: Path, authority_path: Path, expected: tuple[str, str], invocation: Invocation
-) -> Iterator[NumericalBinding]:
+) -> Generator[NumericalBinding]:
     """Adopt independently held hashes; no counter or source body is opened."""
     with ExitStack() as stack:
         cp = stack.enter_context(hold_file(contract_path, 1048576))

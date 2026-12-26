@@ -5,8 +5,9 @@ date parsing, provider factory, and Rich console setup.
 """
 
 from datetime import date, datetime
-from typing import cast
+from typing import TYPE_CHECKING, Annotated, cast
 
+import polars as pl
 import typer
 from rich.console import Console
 from rich.progress import (
@@ -20,6 +21,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
+from liq.data.exceptions import DataError
 from liq.data.protocols import MarketDataProvider
 from liq.data.settings import (
     create_alpaca_provider,
@@ -31,8 +33,70 @@ from liq.data.settings import (
 )
 from liq.store import key_builder
 
+if TYPE_CHECKING:
+    from liq.data.service import DataService
+
 # Shared console instance
 console = Console()
+
+#: The inspection tools (info, stats, validate, audit, compare, qa) are
+#: diagnostics, not research: they read through DataService declaring
+#: ``dev_smoke``, which the lockbox usage log records and which is never research
+#: evidence. They read whole stored series, so a research purpose is refused for
+#: want of bounds rather than given invented ones.
+DIAGNOSTIC_PURPOSE = "dev_smoke"
+
+
+def read_end(timeframe: str) -> date | None:
+    """Upper bound for an inspection read of ``timeframe``.
+
+    An unbounded ``DataService.load`` of a non-1m key rebuilds and overwrites
+    that key when the 1m series is fresher, so a non-1m read carries an explicit
+    bound to keep a read tool from writing. A 1m read has no such branch and
+    stays unbounded, which the usage log records as such.
+    """
+    # shortcut: a sentinel bound instead of a "stored only" read option; it also
+    # fails on a tz-naive non-1m key. Replace when DataService offers one.
+    return None if timeframe == "1m" else date.max
+
+
+PurposeOption = Annotated[
+    str,
+    typer.Option("--purpose", help="Declared read purpose, recorded in the lockbox usage log"),
+]
+
+
+def timestamp_date_range(df: pl.DataFrame) -> tuple[date, date] | None:
+    """First and last calendar dates of a frame's ``timestamp`` column, or None if empty.
+
+    Stands in for the store's file-level date range for tools that already
+    loaded the series through DataService.
+    """
+    if df.is_empty():
+        return None
+    first, last = df.select(
+        pl.col("timestamp").min().dt.date().alias("first"),
+        pl.col("timestamp").max().dt.date().alias("last"),
+    ).row(0)
+    return first, last
+
+
+def load_or_exit(
+    ds: "DataService", provider: str, symbol: str, timeframe: str, *, purpose: str, arm_id: str
+) -> pl.DataFrame:
+    """Load a whole stored series with a declared purpose; report a refusal, not a traceback.
+
+    The guard refuses an undeclared or out-of-window read with a ``DataError``
+    and a malformed declaration (e.g. a research purpose with no bounds) with a
+    ``ValueError``.
+    """
+    try:
+        return ds.load(
+            provider, symbol, timeframe, end=read_end(timeframe), purpose=purpose, arm_id=arm_id
+        )
+    except (DataError, ValueError) as exc:
+        console.print(f"[red]Read refused: {exc}[/red]")
+        raise typer.Exit(1) from exc
 
 
 def parse_date(date_str: str) -> date:

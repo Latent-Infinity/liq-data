@@ -1,11 +1,17 @@
 """Pytest fixtures for liq.data tests."""
 
-from collections.abc import Iterator
+import hashlib
+import shutil
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 
 import polars as pl
 import pytest
+
+from liq.data.providers.base import PRICE_DTYPE, VOLUME_DTYPE
+from liq.store import ParquetStore, key_builder
 
 
 def _noop_persist_env_value(*_args: object, **_kwargs: object) -> None:
@@ -103,46 +109,64 @@ def _block_real_env_writes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def sample_timestamp() -> datetime:
-    """Provide a sample timezone-aware timestamp for tests."""
-    return datetime(2024, 1, 15, 10, 30, 0, tzinfo=UTC)
+def approved_bars(tmp_path: Path) -> Mapping[str, pl.DataFrame]:
+    fixture_root = Path(__file__).parent / "fixtures/approved/ingestion"
+    store_root = tmp_path / "approved_source"
+    frames: dict[str, pl.DataFrame] = {}
+    for symbol, filename, digest, size, rows, first, last in (
+        (
+            "KHC",
+            "khc_20230421-20230424.parquet",
+            "d4479cdb37c33a93fd445f4311c9b773de3fee95fd619903bb06fd90234afb30",
+            6633,
+            449,
+            "2023-04-21T19:01:00+00:00",
+            "2023-04-24T20:00:00+00:00",
+        ),
+        (
+            "PCAR",
+            "pcar_20241021-20241022.parquet",
+            "f9aae36d6f4d7ebb5e4580f134c51e9a991d74498066b5aab9ed19d269982003",
+            14643,
+            779,
+            "2024-10-21T13:31:00+00:00",
+            "2024-10-22T20:00:00+00:00",
+        ),
+    ):
+        source = fixture_root / filename
+        content = source.read_bytes()
+        assert len(content) == size
+        assert hashlib.sha256(content).hexdigest() == digest
+        key = f"tradestation/{key_builder.bars(symbol, '1m')}"
+        target = store_root / key / "approved.parquet"
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(source, target)
+        frame = ParquetStore(str(store_root)).read(key)
+        assert frame.schema == {
+            "timestamp": pl.Datetime("us", "UTC"),
+            "open": PRICE_DTYPE,
+            "high": PRICE_DTYPE,
+            "low": PRICE_DTYPE,
+            "close": PRICE_DTYPE,
+            "volume": VOLUME_DTYPE,
+        }
+        assert frame.height == rows
+        timestamps = frame.get_column("timestamp")
+        assert timestamps.is_sorted() and timestamps.null_count() == 0
+        assert timestamps.min() == datetime.fromisoformat(first)
+        assert timestamps.max() == datetime.fromisoformat(last)
+        frames[symbol] = frame.head(3)
+    return frames
 
 
 @pytest.fixture
-def sample_bars_data(sample_timestamp: datetime) -> list[dict]:
-    """Provide sample OHLCV bar data."""
-    return [
-        {
-            "timestamp": sample_timestamp,
-            "open": 1.0850,
-            "high": 1.0875,
-            "low": 1.0825,
-            "close": 1.0860,
-            "volume": 1000.0,
-        },
-        {
-            "timestamp": sample_timestamp + timedelta(hours=1),
-            "open": 1.0860,
-            "high": 1.0890,
-            "low": 1.0850,
-            "close": 1.0885,
-            "volume": 1500.0,
-        },
-        {
-            "timestamp": sample_timestamp + timedelta(hours=2),
-            "open": 1.0885,
-            "high": 1.0900,
-            "low": 1.0870,
-            "close": 1.0895,
-            "volume": 1200.0,
-        },
-    ]
+def sample_bars_data(approved_bars: Mapping[str, pl.DataFrame]) -> list[dict]:
+    return approved_bars["KHC"].to_dicts()
 
 
 @pytest.fixture
-def sample_bars_df(sample_bars_data: list[dict]) -> pl.DataFrame:
-    """Provide sample OHLCV DataFrame."""
-    return pl.DataFrame(sample_bars_data)
+def sample_bars_df(approved_bars: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
+    return approved_bars["KHC"].head(2)
 
 
 @pytest.fixture

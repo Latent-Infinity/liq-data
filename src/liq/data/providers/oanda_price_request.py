@@ -55,7 +55,7 @@ def _stream_source_prices(
     except (ValidationError, PriceCapturePolicyRefused):
         return PriceCaptureFailure("WINDOW_REFUSED", None, 0)
     symbol = window.symbol
-    parameters = tuple(window.query().items())
+    parameters = tuple((key, str(value)) for key, value in window.query().items())
     if (
         provider._environment != "live"
         or provider._base_url != "https://api-fxtrade.oanda.com"

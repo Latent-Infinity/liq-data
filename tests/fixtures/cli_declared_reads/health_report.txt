@@ -1,0 +1,15 @@
+
+Health Report
+
+                       Health Report (2 datasets)                        
+┏━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━┳━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━┓
+┃ Provider     ┃ Symbol ┃ TF ┃ Bars ┃ First      ┃ Last       ┃ Status  ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━╇━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━┩
+│ tradestation │ AAA    │ 1m │    4 │ 2024-03-04 │ 2024-03-05 │ Healthy │
+│ tradestation │ BBB    │ 1m │    5 │ 2024-03-04 │ 2024-03-05 │ Healthy │
+└──────────────┴────────┴────┴──────┴────────────┴────────────┴─────────┘
+
+Summary:
+  Total datasets: 2
+  Total bars: 9
+  Healthy: 2/2

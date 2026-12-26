@@ -59,7 +59,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
@@ -87,6 +87,7 @@ from liq.data.alpaca_source import (
     AlpacaCorporateActionsRequest,
     AlpacaDailyFixtureRequest,
 )
+from liq.data.calendar import label_bar_end_sessions
 from liq.data.exceptions import (
     LockboxViolationError,
     ProviderError,
@@ -98,6 +99,17 @@ from liq.data.exceptions import (
     UnclassifiedProviderError,
     UndeclaredReadError,
     ValidationError,
+)
+from liq.data.extended_hours import (
+    EXTENDED_SESSION_KEYS,
+    SESSION_TEMPLATES,
+    DuplicateStampConflictError,
+    ExtendedOverlapMismatchError,
+    OverlapCounts,
+    Sessions,
+    extended_key_for,
+    split_extended,
+    union_sessions,
 )
 from liq.data.fx_fix_cohort_window import CohortSourceWindow
 from liq.data.gaps import detect_gaps
@@ -242,9 +254,26 @@ class BarCoverageObservation:
     first_timestamp: str | None
     last_timestamp: str | None
     timestamp_sha256: str
+    # Session counts and New York bar-end clock range; set only by a template probe.
+    pre_count: int | None = None
+    regular_count: int | None = None
+    post_count: int | None = None
+    earliest_bar_end_et: str | None = None
+    latest_bar_end_et: str | None = None
 
     def to_dict(self) -> dict[str, str | int | None]:
         """Return a JSON-safe record that cannot expose OHLCV values."""
+        sessions = (
+            {}
+            if self.pre_count is None
+            else {
+                "pre_count": self.pre_count,
+                "regular_count": self.regular_count,
+                "post_count": self.post_count,
+                "earliest_bar_end_et": self.earliest_bar_end_et,
+                "latest_bar_end_et": self.latest_bar_end_et,
+            }
+        )
         return {
             "provider": self.provider,
             "symbol": self.symbol,
@@ -258,7 +287,7 @@ class BarCoverageObservation:
             "first_timestamp": self.first_timestamp,
             "last_timestamp": self.last_timestamp,
             "timestamp_sha256": self.timestamp_sha256,
-        }
+        } | sessions
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +351,24 @@ def _summarize_bar_coverage(
     )
 
 
+def _session_counts(frame: pl.DataFrame) -> dict[str, Any]:
+    """Pre/regular/post minute counts and the New York bar-end clock range."""
+    if frame.is_empty():
+        return {"pre_count": 0, "regular_count": 0, "post_count": 0}
+    stamps = frame.get_column("timestamp").dt.convert_time_zone("UTC").unique().sort()
+    labels = label_bar_end_sessions(stamps)
+    clock = stamps.dt.convert_time_zone("America/New_York").dt.strftime("%H:%M")
+    # The regular session always spans noon, so an extended minute before it is pre-market.
+    pre = (labels == "extended") & (clock < "12:00")
+    return {
+        "pre_count": int(pre.sum()),
+        "regular_count": int((labels == "regular").sum()),
+        "post_count": int(((labels == "extended") & ~pre).sum()),
+        "earliest_bar_end_et": clock.min(),
+        "latest_bar_end_et": clock.max(),
+    }
+
+
 class DataService:
     """Programmatic API for liq-data operations.
 
@@ -379,6 +426,8 @@ class DataService:
         self._lockbox_guard: LockboxGuard | None = None
         self._corporate_actions_provider_cache: dict[str, CorporateActionsProvider] = {}
         self._bar_coverage_provider_cache: dict[str, MarketDataProvider] = {}
+        #: The regular-overlap counts of the last extended-key fetch; counts only.
+        self.last_extended_counts: OverlapCounts | None = None
 
     @property
     def settings(self) -> LiqDataSettings:
@@ -573,20 +622,6 @@ class DataService:
             "or the key; do not copy or alias bars between keys."
         )
 
-    def _keep_bars_before_span(self, storage_key: str, aggregated: pl.DataFrame) -> pl.DataFrame:
-        """Prepend cached bars that predate a rebuilt aggregate's span.
-
-        A rebuild regenerates only the span its 1m base covers, so cached bars
-        older than that span (e.g. daily history reaching back further than 1m
-        coverage) must survive the write instead of being truncated away.
-        """
-        span_start = cast(datetime, aggregated["timestamp"].min())
-        cached = self._store.read(storage_key, end=span_start.date())
-        history = cached.filter(pl.col("timestamp") < span_start)
-        if history.is_empty():
-            return aggregated
-        return pl.concat([history, aggregated], how="diagonal_relaxed").sort("timestamp")
-
     def _get_provider(self, provider_name: str) -> MarketDataProvider:
         """Get a provider instance by name.
 
@@ -642,6 +677,7 @@ class DataService:
         arm_id: str | None = ...,
         final_portfolio_review: bool = ...,
         asset_class: str | None = ...,
+        sessions: Sessions = ...,
     ) -> pl.DataFrame: ...
 
     @overload
@@ -660,6 +696,7 @@ class DataService:
         arm_id: str | None = ...,
         final_portfolio_review: bool = ...,
         asset_class: str | None = ...,
+        sessions: Sessions = ...,
     ) -> pl.DataFrame | Iterator[pl.DataFrame]: ...
 
     def load(
@@ -677,6 +714,7 @@ class DataService:
         arm_id: str | None = None,
         final_portfolio_review: bool = False,
         asset_class: str | None = None,
+        sessions: Sessions = "regular",
     ) -> pl.DataFrame | Iterator[pl.DataFrame]:
         """Load data for a symbol from storage.
 
@@ -701,6 +739,11 @@ class DataService:
                 reads that share a provider (e.g. "future" routes TradeStation
                 ``@MBT``/``@MET`` to the crypto-futures ledger, not the equity
                 cohort). When omitted, the provider/symbol mapping applies.
+            sessions: TradeStation 1m only. ``"regular"`` (default) is the
+                stored regular-session series, unchanged. ``"extended"`` reads
+                the pre/post-market minutes under ``tradestation_extended``;
+                ``"all"`` is their disjoint union, guarded and logged once per
+                key.
 
         Returns:
             DataFrame with OHLCV data
@@ -719,6 +762,24 @@ class DataService:
             ... )
         """
         _require_declared_purpose(purpose, "DataService.load")
+        if sessions != "regular":
+            return self._load_session_view(
+                provider,
+                symbol,
+                timeframe,
+                start,
+                end,
+                columns,
+                sessions=sessions,
+                streaming=streaming,
+                batch_size=batch_size,
+                purpose=purpose,
+                arm_id=arm_id,
+                final_portfolio_review=final_portfolio_review,
+                asset_class=asset_class,
+            )
+        if provider.lower() in EXTENDED_SESSION_KEYS and timeframe != "1m":
+            raise ValueError(f"'{provider}' holds 1m bars only; no aggregate is derived from it")
         self._guard_research_read(
             provider,
             symbol,
@@ -731,37 +792,6 @@ class DataService:
             timeframe=timeframe,
         )
         storage_key = self._storage_key(provider, symbol, timeframe)
-        if self._store.exists(storage_key) and timeframe != "1m":
-            base_key = self._storage_key(provider, symbol, "1m")
-            if start is None and end is None and self._store.exists(base_key):
-                base_latest_df = self._store.read_latest(base_key, n=1)
-                target_latest_df = self._store.read_latest(storage_key, n=1)
-                if not base_latest_df.is_empty() and not target_latest_df.is_empty():
-                    base_latest = base_latest_df["timestamp"][0]
-                    target_latest = target_latest_df["timestamp"][0]
-                    if isinstance(base_latest, datetime) and base_latest.tzinfo is None:
-                        base_latest = base_latest.replace(tzinfo=UTC)
-                    if isinstance(target_latest, datetime) and target_latest.tzinfo is None:
-                        target_latest = target_latest.replace(tzinfo=UTC)
-                    if base_latest > target_latest:
-                        logger.info(
-                            "Refreshing cached %s aggregate for %s/%s: base range %s-%s exceeds cached %s-%s",
-                            timeframe,
-                            provider,
-                            symbol,
-                            base_latest,
-                            base_latest,
-                            target_latest,
-                            target_latest,
-                        )
-                        base_df = self._store.read(
-                            base_key,
-                            streaming=streaming,
-                        )
-                        aggregated = aggregate_bars(base_df, timeframe)
-                        if not aggregated.is_empty():
-                            rebuilt = self._keep_bars_before_span(storage_key, aggregated)
-                            self._store.write(storage_key, rebuilt, mode="overwrite")
         if not self._store.exists(storage_key):
             if timeframe != "1m":
                 base_key = self._storage_key(provider, symbol, "1m")
@@ -776,10 +806,14 @@ class DataService:
                         end=end,
                         streaming=streaming,
                     )
-                    aggregated = aggregate_bars(base_df, timeframe)
-                    if not aggregated.is_empty():
-                        self._store.write(storage_key, aggregated, mode="overwrite")
-                    return aggregated
+                    # A read never writes: the derived series is returned, not stored.
+                    logger.warning(
+                        "%s/%s %s derived from 1m on read and not stored",
+                        provider,
+                        symbol,
+                        timeframe,
+                    )
+                    return aggregate_bars(base_df, timeframe)
             raise FileNotFoundError(
                 f"Data not found for {provider}/{symbol}/{timeframe}. "
                 f"Run: ds.fetch('{provider}', '{symbol}', start, end, '{timeframe}')"
@@ -792,6 +826,64 @@ class DataService:
             streaming=streaming,
             batch_size=batch_size,
         )
+
+    def _load_session_view(
+        self,
+        provider: str,
+        symbol: str,
+        timeframe: str,
+        start: date | None,
+        end: date | None,
+        columns: list[str] | None,
+        *,
+        sessions: Sessions,
+        streaming: bool,
+        batch_size: int | None,
+        purpose: str | None,
+        arm_id: str | None,
+        final_portfolio_review: bool,
+        asset_class: str | None,
+    ) -> pl.DataFrame | Iterator[pl.DataFrame]:
+        """The ``extended`` and ``all`` views; every check precedes the guard."""
+        if sessions not in ("extended", "all"):
+            raise ValueError(f"sessions must be 'regular', 'extended' or 'all', not {sessions!r}")
+        extended_provider = extended_key_for(provider)
+        if timeframe != "1m":
+            raise ValueError("session views are tradestation 1m only")
+        if sessions == "all" and batch_size is not None:
+            raise ValueError("batch_size is not supported for sessions='all'")
+        providers = [provider, extended_provider] if sessions == "all" else [extended_provider]
+        for name in providers:
+            self._guard_research_read(
+                name,
+                symbol,
+                start,
+                end,
+                purpose=purpose,
+                arm_id=arm_id,
+                final_portfolio_review=final_portfolio_review,
+                asset_class=asset_class,
+                timeframe=timeframe,
+            )
+        frames = []
+        for name in providers:
+            key = self._storage_key(name, symbol, timeframe)
+            if not self._store.exists(key):
+                raise FileNotFoundError(f"Data not found for {name}/{symbol}/{timeframe}")
+            frames.append(
+                self._store.read(
+                    key,
+                    start=start,
+                    end=end,
+                    columns=columns,
+                    streaming=streaming,
+                    batch_size=batch_size,
+                )
+            )
+        if sessions == "extended":
+            return frames[0]
+        regular, extended = (cast(pl.DataFrame, frame) for frame in frames)
+        return union_sessions(regular, extended)
 
     def iter_batches(
         self,
@@ -806,6 +898,7 @@ class DataService:
         purpose: str | None = None,
         arm_id: str | None = None,
         final_portfolio_review: bool = False,
+        sessions: Sessions = "regular",
     ) -> Iterator[pl.DataFrame]:
         """Iterate over data in batches for memory-efficient processing.
 
@@ -825,6 +918,7 @@ class DataService:
             purpose=purpose,
             arm_id=arm_id,
             final_portfolio_review=final_portfolio_review,
+            sessions=sessions,
         )
         if isinstance(result, pl.DataFrame):
             yield result
@@ -1383,6 +1477,13 @@ class DataService:
         _require_declared_purpose(purpose, "DataService.fetch")
         if end is None:
             end = date.today()
+        key = provider.lower()
+        venue = EXTENDED_SESSION_KEYS.get(key)
+        if venue is not None and timeframe != "1m":
+            raise ValueError(f"'{provider}' holds 1m bars only")
+        template = SESSION_TEMPLATES.get(key)
+        if key in SESSION_TEMPLATES and template is None:
+            raise ValueError(f"no session template is fixed for '{provider}'; refusing the fetch")
 
         self._guard_research_read(
             provider,
@@ -1396,17 +1497,60 @@ class DataService:
             timeframe=timeframe,
         )
 
-        prov = self._get_provider(provider)
+        prov = self._get_provider(venue or provider)
         self._assert_storage_key_holds_one_venue(provider, prov)
-        extra = {"dataset": dataset} if dataset is not None else {}
+        extra: dict[str, str] = {"dataset": dataset} if dataset is not None else {}
+        if template is not None:
+            extra["sessiontemplate"] = template
         df = prov.fetch_bars(symbol, start, end, timeframe=timeframe, **extra)
         validate_ohlc(df)
 
-        if save:
+        if venue is not None:
+            df = self._extended_minutes(venue, symbol, start, end, df)
+        if save and not (venue is not None and df.is_empty()):
             storage_key = self._storage_key(provider, symbol, timeframe)
             self._store.write(storage_key, df, mode=mode)
 
         return df
+
+    def _extended_minutes(
+        self, regular_provider: str, symbol: str, start: date, end: date, fetched: pl.DataFrame
+    ) -> pl.DataFrame:
+        """Keep a fetch's extended minutes after checking its regular overlap (E1, E9)."""
+        regular_key = self._storage_key(regular_provider, symbol, "1m")
+        stored = (
+            self._store.read(regular_key, start=start, end=end)
+            if self._store.exists(regular_key)
+            else fetched.clear()
+        )
+        try:
+            extended, counts = split_extended(fetched, stored)
+        except (ExtendedOverlapMismatchError, DuplicateStampConflictError) as refused:
+            self._record_extended_counts(symbol, start, end, refused.counts, kept=0)
+            raise
+        self._record_extended_counts(symbol, start, end, counts, kept=extended.height)
+        return extended
+
+    def _record_extended_counts(
+        self, symbol: str, start: date, end: date, counts: OverlapCounts, *, kept: int
+    ) -> None:
+        """Keep and log one extended fetch's overlap counts, whatever its outcome."""
+        self.last_extended_counts = counts
+        logger.info(
+            "%s extended %s..%s: matched=%d price_differing=%d volume_only_differing=%d "
+            "store_only=%d fetch_only=%d kept=%d unverified=%d hold=%s",
+            symbol,
+            start,
+            end,
+            counts.matched,
+            counts.price_differing,
+            counts.volume_only_differing,
+            counts.store_only,
+            counts.fetch_only,
+            kept,
+            counts.unverified_extended,
+            counts.hold,
+        )
 
     def probe_bar_coverage(
         self,
@@ -1419,13 +1563,18 @@ class DataService:
         purpose: str,
         arm_id: str,
         asset_class: str,
+        sessiontemplate: str | None = None,
     ) -> BarCoverageObservation:
         """Fetch bars but expose only timestamp-level availability metadata.
 
         This API intentionally has no save mode and never returns its provider
         frame. It is suitable for governed coverage characterization where
-        market values must not reach the calling research harness.
+        market values must not reach the calling research harness. A
+        TradeStation ``sessiontemplate`` adds pre/regular/post minute counts
+        and the New York bar-end clock range.
         """
+        if sessiontemplate is not None and provider.lower() != "tradestation":
+            raise ValueError("sessiontemplate applies to tradestation only")
         self._guard_research_read(
             provider,
             symbol,
@@ -1443,8 +1592,9 @@ class DataService:
         if coverage_provider is None:
             coverage_provider = self._get_provider(provider)
             self._bar_coverage_provider_cache[normalized_provider] = coverage_provider
-        frame = coverage_provider.fetch_bars(symbol, start, end, timeframe=timeframe)
-        return _summarize_bar_coverage(
+        extra = {} if sessiontemplate is None else {"sessiontemplate": sessiontemplate}
+        frame = coverage_provider.fetch_bars(symbol, start, end, timeframe=timeframe, **extra)
+        observation = _summarize_bar_coverage(
             frame,
             provider=provider,
             symbol=symbol,
@@ -1452,6 +1602,9 @@ class DataService:
             start=start,
             end=end,
         )
+        if sessiontemplate is None:
+            return observation
+        return replace(observation, **_session_counts(frame))
 
     def _prepare_oanda_capture(self, window: SourcePriceWindow) -> None:
         """Capture-local owners may bind ingress before the ordinary guard."""
@@ -1955,6 +2108,11 @@ class DataService:
                 store or provider is touched).
         """
         _require_declared_purpose(purpose, "DataService.backfill")
+        if provider.lower() in EXTENDED_SESSION_KEYS:
+            raise ValueError(
+                f"backfill is refused on '{provider}': its gap scan would fetch every "
+                "overnight gap; ingest with fetch(save=True) per bounded chunk"
+            )
         self._guard_research_read(
             provider,
             symbol,

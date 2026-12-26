@@ -153,12 +153,17 @@ class FundamentalsSnapshot(BaseModel):
         if len(self.annual) < 2:
             return None
         prior, latest = self.annual[-2], self.annual[-1]
-        if None in (prior.inventory, latest.inventory, prior.revenue, latest.revenue):
+        if (
+            prior.inventory is None
+            or latest.inventory is None
+            or prior.revenue is None
+            or latest.revenue is None
+        ):
             return None
-        if prior.inventory <= 0.0 or prior.revenue <= 0.0:  # type: ignore[operator]
+        if prior.inventory <= 0.0 or prior.revenue <= 0.0:
             return None
-        inv_growth = latest.inventory / prior.inventory - 1.0  # type: ignore[operator]
-        sales_growth = latest.revenue / prior.revenue - 1.0  # type: ignore[operator]
+        inv_growth = latest.inventory / prior.inventory - 1.0
+        sales_growth = latest.revenue / prior.revenue - 1.0
         return inv_growth - sales_growth
 
     def missing_latest_concepts(self) -> tuple[str, ...]:

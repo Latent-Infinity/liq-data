@@ -11,16 +11,23 @@ import polars as pl
 import typer
 from rich.table import Table
 
-from liq.data.cli.common import console, parse_source_spec
+from liq.data.cli.common import (
+    DIAGNOSTIC_PURPOSE,
+    PurposeOption,
+    console,
+    load_or_exit,
+    parse_source_spec,
+)
 from liq.data.service import DataService
 from liq.data.settings import get_storage_key, get_store
 
 app = typer.Typer()
 
-#: Gap reporting is a diagnostic, not research: it declares ``dev_smoke``,
-#: which is logged in the lockbox usage ledger and is never research evidence.
-DIAGNOSTIC_PURPOSE = "dev_smoke"
+#: Gap reporting and comparison are diagnostics, not research: they declare
+#: ``dev_smoke`` (``DIAGNOSTIC_PURPOSE``), which is logged in the lockbox usage
+#: ledger and is never research evidence.
 DIAGNOSTIC_ARM_ID = "liq_data_gap_report_cli"
+COMPARE_ARM_ID = "liq_data_compare_cli"
 
 
 @app.command("compare")
@@ -35,6 +42,7 @@ def compare_data(
     output: Annotated[
         str | None, typer.Option("--output", "-o", help="Output file (CSV or JSON)")
     ] = None,
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Compare data between two sources (cross-provider or cross-symbol).
 
@@ -45,7 +53,7 @@ def compare_data(
         liq-data compare oanda:EUR_USD oanda:GBP_USD    # Cross-symbol
         liq-data compare binance:BTC_USDT coinbase:BTC-USD  # Cross-venue
     """
-    store = get_store()
+    ds = DataService()
 
     # Parse source specifications
     try:
@@ -55,20 +63,17 @@ def compare_data(
         console.print(f"[red]Invalid format: {e}[/red]")
         raise typer.Exit(1)
 
-    # Load data via liq-store
-    key1 = get_storage_key(prov1, sym1, timeframe)
-    key2 = get_storage_key(prov2, sym2, timeframe)
-
-    if not store.exists(key1):
+    # Load data through DataService (declared, logged reads)
+    if not ds.exists(prov1, sym1, timeframe):
         console.print(f"[red]Data not found: {prov1}/{sym1}/{timeframe}[/red]")
         raise typer.Exit(1)
 
-    if not store.exists(key2):
+    if not ds.exists(prov2, sym2, timeframe):
         console.print(f"[red]Data not found: {prov2}/{sym2}/{timeframe}[/red]")
         raise typer.Exit(1)
 
-    df1 = store.read(key1)
-    df2 = store.read(key2)
+    df1 = load_or_exit(ds, prov1, sym1, timeframe, purpose=purpose, arm_id=COMPARE_ARM_ID)
+    df2 = load_or_exit(ds, prov2, sym2, timeframe, purpose=purpose, arm_id=COMPARE_ARM_ID)
 
     console.print(f"\n[bold blue]Comparison: {source1} vs {source2}[/bold blue]")
     console.print(f"  Timeframe: {timeframe}\n")
@@ -150,9 +155,9 @@ def compare_data(
 
         stats_table.add_row(
             col.title(),
-            f"{float(mean_diff):.6f}" if mean_diff is not None else "N/A",  # type: ignore[arg-type]
-            f"{float(max_diff):.6f}" if max_diff is not None else "N/A",  # type: ignore[arg-type]
-            f"{float(std_diff):.6f}" if std_diff is not None else "N/A",  # type: ignore[arg-type]
+            f"{float(mean_diff):.6f}" if mean_diff is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+            f"{float(max_diff):.6f}" if max_diff is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+            f"{float(std_diff):.6f}" if std_diff is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
             f"{float(corr):.6f}" if corr is not None else "N/A",
         )
 
@@ -164,9 +169,9 @@ def compare_data(
 
     stats_table.add_row(
         "Volume",
-        f"{float(vol_mean):,.0f}" if vol_mean is not None else "N/A",  # type: ignore[arg-type]
-        f"{float(vol_max):,.0f}" if vol_max is not None else "N/A",  # type: ignore[arg-type]
-        f"{float(vol_std):,.0f}" if vol_std is not None else "N/A",  # type: ignore[arg-type]
+        f"{float(vol_mean):,.0f}" if vol_mean is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+        f"{float(vol_max):,.0f}" if vol_max is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+        f"{float(vol_std):,.0f}" if vol_std is not None else "N/A",  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
         f"{float(vol_corr):.6f}" if vol_corr is not None else "N/A",
     )
 
@@ -188,9 +193,9 @@ def compare_data(
             corr = aligned.select(pl.corr(col1, col2)).item()
 
             statistics[col] = {
-                "mean_diff": float(mean_diff) if mean_diff is not None else None,  # type: ignore[arg-type]
-                "max_diff": float(max_diff) if max_diff is not None else None,  # type: ignore[arg-type]
-                "std_diff": float(std_diff) if std_diff is not None else None,  # type: ignore[arg-type]
+                "mean_diff": float(mean_diff) if mean_diff is not None else None,  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+                "max_diff": float(max_diff) if max_diff is not None else None,  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+                "std_diff": float(std_diff) if std_diff is not None else None,  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
                 "correlation": float(corr) if corr is not None else None,
             }
 

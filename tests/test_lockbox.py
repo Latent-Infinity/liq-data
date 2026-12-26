@@ -91,6 +91,7 @@ class TestLedger:
             "coinbase_spot",
             "databento_extended_hours",
             "tradestation_crypto_futures",
+            "tradestation_extended_hours",
         }
         assert set(INTRADAY_CAMPAIGN_LEDGER_V1.datasets) == expected
 
@@ -1732,3 +1733,67 @@ class TestGuardedWindows:
         assert second.guarded_windows(
             arm_id="arm_x", dataset="coinbase_spot", current_session_only=True
         ) == [("2020-01-01", "2024-12-31")]
+
+
+class TestExistingWindowsArePinned:
+    """An additive dataset keeps the ledger label, so every existing dataset's windows
+    and the label itself are pinned: changing either here must bump the label and
+    repoint the consumers that compare it."""
+
+    _FOLD = {
+        "discovery": None,
+        "validation": None,
+        "lockbox_start": None,
+        "characterization": None,
+        "forward_accrual_start": None,
+        "allowed_purposes": None,
+    }
+    _STANDARD = {
+        "validation": (date(2025, 1, 1), date(2025, 12, 31)),
+        "lockbox_start": date(2026, 1, 1),
+    }
+    EXPECTED = {
+        "spy_qqq_ladder_tradestation": {
+            "discovery": (date(2015, 1, 1), date(2024, 12, 31)),
+            **_STANDARD,
+        },
+        "month_end_spy_agg": {"discovery": (date(2017, 1, 1), date(2024, 12, 31)), **_STANDARD},
+        "index_recon_sp500": {"discovery": (date(2017, 1, 1), date(2024, 12, 31)), **_STANDARD},
+        "short_interest_bar_coverage": {
+            "characterization": (date(2021, 6, 15), date(2025, 12, 31)),
+            "allowed_purposes": frozenset({"characterization"}),
+        },
+        "tradestation_cohort_1m": {
+            "discovery": (date(2019, 1, 1), date(2024, 12, 31)),
+            **_STANDARD,
+        },
+        "oanda_fx": {"discovery": (date(2020, 1, 1), date(2024, 12, 31)), **_STANDARD},
+        "binance_spot": {"discovery": (date(2020, 1, 1), date(2024, 12, 31)), **_STANDARD},
+        "coinbase_spot": {"discovery": (date(2020, 1, 1), date(2024, 12, 31)), **_STANDARD},
+        "binance_perp": {},
+        "tradestation_crypto_futures": {
+            "discovery": (date(2022, 1, 1), date(2024, 12, 31)),
+            **_STANDARD,
+        },
+        "databento_extended_hours": {
+            "characterization": (date(2023, 1, 1), date(2025, 12, 31)),
+            "forward_accrual_start": date(2026, 1, 1),
+            "allowed_purposes": frozenset({"characterization", "forward_accrual"}),
+        },
+    }
+
+    def test_label_is_unchanged(self) -> None:
+        assert INTRADAY_CAMPAIGN_LEDGER_V1.version == "intraday_campaign_v1.3"
+
+    @pytest.mark.parametrize("dataset", sorted(EXPECTED))
+    def test_existing_windows_are_unchanged(self, dataset: str) -> None:
+        windows = INTRADAY_CAMPAIGN_LEDGER_V1.datasets[dataset]
+        assert {f: getattr(windows, f) for f in self._FOLD} == {
+            **self._FOLD,
+            **self.EXPECTED[dataset],
+        }
+
+    def test_the_only_addition_is_the_extended_hours_dataset(self) -> None:
+        assert set(INTRADAY_CAMPAIGN_LEDGER_V1.datasets) - set(self.EXPECTED) == {
+            "tradestation_extended_hours"
+        }

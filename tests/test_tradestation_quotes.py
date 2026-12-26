@@ -7,7 +7,10 @@ import polars as pl
 import pytest
 import respx
 
+from liq.data.exceptions import ProviderError
 from liq.data.providers.tradestation import TradeStationProvider
+
+AMBIGUOUS_BARE_FUTURES_ROOTS = ("ES", "NQ", "CL", "GC", "SI", "ZB", "ZN", "ZS", "ZC", "ZW")
 
 
 @pytest.fixture
@@ -117,3 +120,38 @@ class TestFetchQuotes:
     def test_empty_symbol_list_rejected(self, provider: TradeStationProvider) -> None:
         with pytest.raises(ValueError):
             provider.fetch_quote_snapshots([])
+
+
+class TestQuoteSymbolRefusal:
+    @staticmethod
+    def _assert_refused_without_requests(
+        provider: TradeStationProvider, token_response: dict, symbols: list[str]
+    ) -> None:
+        with respx.mock(assert_all_called=False) as router:
+            token = router.post("https://signin.tradestation.com/oauth/token").mock(
+                return_value=httpx.Response(200, json=token_response)
+            )
+            quotes = router.get(url__regex=r".*/marketdata/quotes/.*").mock(
+                return_value=httpx.Response(200, json={"Quotes": []})
+            )
+            with pytest.raises(ProviderError, match="never rewritten"):
+                provider.fetch_quote_snapshots(symbols)
+
+        assert token.call_count == 0
+        assert quotes.call_count == 0
+        assert router.calls.call_count == 0
+
+    @pytest.mark.parametrize(
+        "symbol",
+        [*AMBIGUOUS_BARE_FUTURES_ROOTS, *(root.lower() for root in AMBIGUOUS_BARE_FUTURES_ROOTS)],
+    )
+    def test_bare_root_refused_before_authentication(
+        self, provider: TradeStationProvider, token_response: dict, symbol: str
+    ) -> None:
+        self._assert_refused_without_requests(provider, token_response, ["AAPL", symbol])
+
+    def test_bare_root_in_later_batch_sends_no_earlier_batch(
+        self, provider: TradeStationProvider, token_response: dict
+    ) -> None:
+        symbols = [f"SYM{i:03d}" for i in range(100)] + ["CL"]
+        self._assert_refused_without_requests(provider, token_response, symbols)

@@ -1,7 +1,7 @@
 """Tests for liq.data.settings module."""
 
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -472,6 +472,56 @@ class TestLoadSymbolData:
                 assert len(result) == 2
                 assert "timestamp" in result.columns
                 assert "open" in result.columns
+
+    def test_read_is_a_declared_dev_smoke_read_in_the_usage_log(self, tmp_path: Path) -> None:
+        """Every caller's read goes through DataService's guard and leaves a log entry."""
+        import json
+
+        ParquetStore(str(tmp_path)).write(
+            "oanda/EUR_USD/bars/1m",
+            pl.DataFrame(
+                {
+                    "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                    "open": [1.0],
+                    "high": [1.1],
+                    "low": [0.9],
+                    "close": [1.05],
+                    "volume": [100.0],
+                }
+            ),
+        )
+        get_settings.cache_clear()
+        with patch("liq.data.settings.get_settings") as mock_settings:
+            mock_settings.return_value = LiqDataSettings(data_root=tmp_path, _env_file=None)
+            result = load_symbol_data("oanda", "EUR_USD", "1m")
+
+        assert len(result) == 1
+        (entry,) = [
+            json.loads(line)
+            for line in (tmp_path / "lockbox_usage_log.jsonl").read_text().splitlines()
+        ]
+        assert (entry["purpose"], entry["arm_id"]) == ("dev_smoke", "load_symbol_data")
+
+    def test_absent_aggregate_is_not_derived(self, tmp_path: Path) -> None:
+        """Only a stored key is served, as before: no 1d derived from stored 1m."""
+        ParquetStore(str(tmp_path)).write(
+            "oanda/EUR_USD/bars/1m",
+            pl.DataFrame(
+                {
+                    "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                    "open": [1.0],
+                    "high": [1.1],
+                    "low": [0.9],
+                    "close": [1.05],
+                    "volume": [100.0],
+                }
+            ),
+        )
+        get_settings.cache_clear()
+        with patch("liq.data.settings.get_settings") as mock_settings:
+            mock_settings.return_value = LiqDataSettings(data_root=tmp_path, _env_file=None)
+            with pytest.raises(FileNotFoundError, match="Data not found"):
+                load_symbol_data("oanda", "EUR_USD", "1d")
 
     def test_raises_file_not_found(self, tmp_path: Path) -> None:
         """Test load_symbol_data raises FileNotFoundError if data missing."""

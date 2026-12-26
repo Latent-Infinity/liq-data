@@ -1,0 +1,14 @@
+
+Audit: tradestation/AAA/1m
+
+         Quality Metrics          
+┏━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┓
+┃ Metric        ┃ Value ┃ Status ┃
+┡━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━━━┩
+│ Total Bars    │ 4     │ ✓      │
+│ Null Values   │ 0     │ ✓      │
+│ Duplicates    │ 0     │ ✓      │
+│ Gaps Detected │ 0     │ ✓      │
+└───────────────┴───────┴────────┘
+
+✓ Audit complete - no issues found

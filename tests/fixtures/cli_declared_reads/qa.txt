@@ -1,0 +1,6 @@
+Missing ratio: 0.0000
+Zero volume ratio: 0.0000
+OHLC inconsistencies: 0
+Extreme moves: 3
+Negative volume: 0
+Non-monotonic ts: 0

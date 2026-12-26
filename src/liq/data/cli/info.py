@@ -2,22 +2,31 @@
 
 Commands for listing and inspecting market data.
 
-All data access uses liq-store for consistent storage abstraction.
+Stored data is read through DataService with a declared purpose, so every
+read is recorded in the lockbox usage log.
 """
 
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import polars as pl
 import typer
 from rich.table import Table
 
-from liq.data.cli.common import console, get_provider
-from liq.data.settings import get_settings, get_storage_key, get_store
-
-if TYPE_CHECKING:
-    from liq.store.parquet import ParquetStore
+from liq.data.cli.common import (
+    DIAGNOSTIC_PURPOSE,
+    PurposeOption,
+    console,
+    get_provider,
+    load_or_exit,
+    read_end,
+    timestamp_date_range,
+)
+from liq.data.service import DataService
+from liq.data.settings import get_settings, get_storage_key
 
 app = typer.Typer()
+
+INFO_ARM_ID = "liq_data_info_cli"
 
 
 @app.command("list")
@@ -124,6 +133,7 @@ def show_data_info(
     ] = None,
     symbol: Annotated[str | None, typer.Argument(help="Symbol (e.g., 'EUR_USD')")] = None,
     timeframe: Annotated[str, typer.Option("--timeframe", "-t", help="Timeframe")] = "1m",
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Show information about available data.
 
@@ -131,29 +141,29 @@ def show_data_info(
     With provider/symbol/timeframe, shows detailed info for that data.
     """
     get_settings()
+    ds = DataService()
 
     # If specific symbol requested, show detailed info
     if provider and symbol:
-        store = get_store()
-        storage_key = get_storage_key(provider, symbol, timeframe)
-        if not store.exists(storage_key):
+        if not ds.exists(provider, symbol, timeframe):
+            storage_key = get_storage_key(provider, symbol, timeframe)
             console.print(f"[red]Data not found: {storage_key}[/red]")
             console.print(
                 f"[yellow]Run: liq-data fetch {provider} {symbol} --timeframe {timeframe}[/yellow]"
             )
             raise typer.Exit(1)
-        _show_symbol_info(store, storage_key, provider, symbol, timeframe)
+        df = load_or_exit(ds, provider, symbol, timeframe, purpose=purpose, arm_id=INFO_ARM_ID)
+        _show_symbol_info(df, provider, symbol, timeframe)
         return
 
-    # Otherwise, list all available data using liq-store
-    store = get_store()
-    keys = store.list_keys()
+    # Otherwise, list all available bar series
+    entries = ds.list_symbols()
 
-    if not keys:
+    if not entries:
         console.print("[yellow]No data available. Use 'liq-data fetch' to download data.[/yellow]")
         raise typer.Exit(0)
 
-    table = Table(title=f"Available Data ({len(keys)} datasets)")
+    table = Table(title=f"Available Data ({len(entries)} datasets)")
     table.add_column("Provider", style="cyan")
     table.add_column("Symbol", style="green")
     table.add_column("Timeframe", style="yellow")
@@ -161,19 +171,19 @@ def show_data_info(
     table.add_column("Start", style="blue")
     table.add_column("End", style="blue")
 
-    for key in sorted(keys):
+    for entry in sorted(entries, key=lambda e: (e["provider"], e["symbol"], e["timeframe"])):
+        prov, sym, tf = entry["provider"], entry["symbol"], entry["timeframe"]
         try:
-            parts = key.split("/")
-            if len(parts) < 3:
-                continue
-
-            prov = parts[0]
-            sym = parts[1]
-            tf = parts[2]
-
-            # Use store to get date range without loading full data
-            date_range = store.get_date_range(key)
-            df = store.read(key, columns=["timestamp"])
+            df = ds.load(
+                prov,
+                sym,
+                tf,
+                end=read_end(tf),
+                columns=["timestamp"],
+                purpose=purpose,
+                arm_id=INFO_ARM_ID,
+            )
+            date_range = timestamp_date_range(df)
 
             table.add_row(
                 prov,
@@ -184,21 +194,18 @@ def show_data_info(
                 str(date_range[1]) if date_range else "N/A",
             )
         except Exception as e:
-            table.add_row(key, "Error", str(e), "", "", "")
+            table.add_row(f"{prov}/{sym}/{tf}", "Error", str(e), "", "", "")
 
     console.print(table)
 
 
 def _show_symbol_info(
-    store: "ParquetStore",
-    storage_key: str,
+    df: pl.DataFrame,
     provider: str,
     symbol: str,
     timeframe: str,
 ) -> None:
-    """Show detailed info for a symbol using liq-store."""
-    df = store.read(storage_key)
-
+    """Show detailed info for a symbol's stored series."""
     console.print(f"\n[bold blue]{provider}/{symbol}/{timeframe}[/bold blue]\n")
 
     # Basic stats
@@ -209,7 +216,7 @@ def _show_symbol_info(
     table.add_row("Total Bars", f"{len(df):,}")
     table.add_row("Columns", ", ".join(df.columns))
 
-    date_range = store.get_date_range(storage_key)
+    date_range = timestamp_date_range(df)
     if date_range:
         table.add_row("First Timestamp", str(date_range[0]))
         table.add_row("Last Timestamp", str(date_range[1]))
@@ -234,11 +241,11 @@ def show_stats(
     provider: Annotated[str, typer.Argument(help="Provider (e.g., 'oanda', 'binance')")],
     symbol: Annotated[str, typer.Argument(help="Symbol (e.g., 'EUR_USD')")],
     timeframe: Annotated[str, typer.Option("--timeframe", "-t", help="Timeframe")] = "1m",
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
     """Show detailed statistics for a symbol's data."""
-    store = get_store()
-    storage_key = get_storage_key(provider, symbol, timeframe)
-    if not store.exists(storage_key):
+    ds = DataService()
+    if not ds.exists(provider, symbol, timeframe):
         console.print(f"[red]Data not found: {provider}/{symbol}/{timeframe}[/red]")
         console.print(
             f"[yellow]Run: liq-data fetch {provider} {symbol} --timeframe {timeframe}[/yellow]"
@@ -247,7 +254,7 @@ def show_stats(
 
     console.print(f"\n[bold blue]Statistics: {provider}/{symbol}/{timeframe}[/bold blue]\n")
 
-    df = store.read(storage_key)
+    df = load_or_exit(ds, provider, symbol, timeframe, purpose=purpose, arm_id=INFO_ARM_ID)
 
     # OHLCV statistics
     stats_table = Table(title="OHLCV Statistics")
@@ -264,10 +271,10 @@ def show_stats(
             max_val = df[col].max()
             mean_val = df[col].mean()
             std_val = df[col].std()
-            col_min = float(min_val) if min_val is not None else 0.0  # type: ignore[arg-type]
-            col_max = float(max_val) if max_val is not None else 0.0  # type: ignore[arg-type]
-            col_mean = float(mean_val) if mean_val is not None else 0.0  # type: ignore[arg-type]
-            col_std = float(std_val) if std_val is not None else 0.0  # type: ignore[arg-type]
+            col_min = float(min_val) if min_val is not None else 0.0  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+            col_max = float(max_val) if max_val is not None else 0.0  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+            col_mean = float(mean_val) if mean_val is not None else 0.0  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
+            col_std = float(std_val) if std_val is not None else 0.0  # ty: ignore[invalid-argument-type]  # numeric column; polars types aggregates as any literal
             stats_table.add_row(
                 col,
                 f"{col_min:.5f}" if col != "volume" else f"{col_min:,.0f}",

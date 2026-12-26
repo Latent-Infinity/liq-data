@@ -1,0 +1,286 @@
+{
+  "arm_id": "tradestation_ext_depth_probe",
+  "symbols": [
+    "SPY",
+    "AAPL",
+    "SNOW"
+  ],
+  "sessions": [
+    "2010-01-15",
+    "2010-07-15"
+  ],
+  "templates": [
+    "Default",
+    "USEQPre",
+    "USEQPost",
+    "USEQPreAndPost"
+  ],
+  "selected_template": null,
+  "selected_start": null,
+  "cells": [
+    {
+      "symbol": "SPY",
+      "session": "2010-01-15",
+      "template": "Default",
+      "pre": 0,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-01-15",
+      "template": "USEQPre",
+      "pre": 30,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-01-15",
+      "template": "USEQPost",
+      "pre": 0,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-01-15",
+      "template": "USEQPreAndPost",
+      "pre": 30,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-07-15",
+      "template": "Default",
+      "pre": 0,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-07-15",
+      "template": "USEQPre",
+      "pre": 30,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-07-15",
+      "template": "USEQPost",
+      "pre": 0,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SPY",
+      "session": "2010-07-15",
+      "template": "USEQPreAndPost",
+      "pre": 30,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-01-15",
+      "template": "Default",
+      "pre": 0,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-01-15",
+      "template": "USEQPre",
+      "pre": 30,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-01-15",
+      "template": "USEQPost",
+      "pre": 0,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-01-15",
+      "template": "USEQPreAndPost",
+      "pre": 30,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-07-15",
+      "template": "Default",
+      "pre": 0,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-07-15",
+      "template": "USEQPre",
+      "pre": 30,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-07-15",
+      "template": "USEQPost",
+      "pre": 0,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "AAPL",
+      "session": "2010-07-15",
+      "template": "USEQPreAndPost",
+      "pre": 30,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-01-15",
+      "template": "Default",
+      "pre": null,
+      "regular": null,
+      "post": null,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": "ProviderError"
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-01-15",
+      "template": "USEQPre",
+      "pre": null,
+      "regular": null,
+      "post": null,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": "ProviderError"
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-01-15",
+      "template": "USEQPost",
+      "pre": null,
+      "regular": null,
+      "post": null,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": "ProviderError"
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-01-15",
+      "template": "USEQPreAndPost",
+      "pre": null,
+      "regular": null,
+      "post": null,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": "ProviderError"
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-07-15",
+      "template": "Default",
+      "pre": 0,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-07-15",
+      "template": "USEQPre",
+      "pre": 30,
+      "regular": 390,
+      "post": 0,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-07-15",
+      "template": "USEQPost",
+      "pre": 0,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    },
+    {
+      "symbol": "SNOW",
+      "session": "2010-07-15",
+      "template": "USEQPreAndPost",
+      "pre": 30,
+      "regular": 390,
+      "post": 20,
+      "earliest_bar_end_et": null,
+      "latest_bar_end_et": null,
+      "error": null
+    }
+  ]
+}

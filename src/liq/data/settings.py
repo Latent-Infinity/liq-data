@@ -622,8 +622,9 @@ def load_symbol_data(
 ) -> pl.DataFrame:
     """Load data for a symbol from the data store.
 
-    This is the primary interface for accessing market data by symbol.
-    Uses liq-store for all data access operations.
+    Reads through ``DataService.load`` as a declared ``dev_smoke`` read (arm
+    ``load_symbol_data``), so it passes the lockbox guard and leaves a usage-log
+    entry. Research reads call ``DataService.load`` with their own purpose.
 
     Args:
         provider: Provider name (e.g., "oanda", "binance")
@@ -646,15 +647,25 @@ def load_symbol_data(
         >>> df["timestamp"].min()
         datetime.datetime(2024, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)
     """
-    store = get_store()
-    storage_key = get_storage_key(provider, symbol, timeframe)
+    from liq.data.service import DataService
 
-    if not store.exists(storage_key):
+    settings = get_settings()
+    ds = DataService(settings=settings, data_root=settings.data_root)
+    if not ds.store.exists(get_storage_key(provider, symbol, timeframe)):
         raise FileNotFoundError(
             f"Data not found for {provider}/{symbol}/{timeframe}. "
             f"Run: liq-data fetch {provider} {symbol} --timeframe {timeframe}"
         )
-    return store.read(storage_key, start=start, end=end)
+    # Callers declare nothing, so the read is a logged dev_smoke read, never research.
+    return ds.load(
+        provider,
+        symbol,
+        timeframe,
+        start=start,
+        end=end,
+        purpose="dev_smoke",
+        arm_id="load_symbol_data",
+    )
 
 
 def list_available_data() -> list[dict[str, str]]:

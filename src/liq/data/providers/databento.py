@@ -398,10 +398,10 @@ class _MaterializedDBNStore:
     @property
     def metadata(self) -> Any:
         class _Meta:
-            pass
+            schema: str | None
 
         m = _Meta()
-        m.schema = self.schema_name  # type: ignore[attr-defined]
+        m.schema = self.schema_name
         return m
 
     @property

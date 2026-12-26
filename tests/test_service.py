@@ -1,9 +1,7 @@
 """Tests for DataService programmatic API."""
 
 import json
-import logging
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TypedDict
@@ -96,7 +94,12 @@ class TestDataServiceLoad:
         assert "close" in result.columns
 
     def test_load_aggregates_from_1m(self, tmp_path: Path) -> None:
-        """If higher timeframe missing, aggregate from 1m and persist."""
+        """If the higher timeframe is absent, aggregate from 1m on read without storing it.
+
+        Replaces the persist-on-read assertion and the five refresh tests that asserted
+        a read rewrote a stored aggregate (Oracle record 2026-11-24, aggregate rewrite on
+        read, F1/F6); the read-only behaviour is covered in `tests/test_load_read_only.py`.
+        """
         test_df = pl.DataFrame(
             {
                 "timestamp": [
@@ -116,239 +119,7 @@ class TestDataServiceLoad:
         ds = DataService(data_root=tmp_path)
         result = ds.load("oanda", "EUR_USD", "2m", **SMOKE)
         assert len(result) == 2
-        assert ds.store.exists(f"oanda/{key_builder.bars('EUR_USD', '2m')}")
-
-    def test_load_refreshes_aggregate_when_1m_updates(self, tmp_path: Path, caplog) -> None:
-        """Aggregates should refresh when base 1m data extends beyond cached range."""
-        base_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2024, 1, 1, 0, 0, tzinfo=UTC),
-                    datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
-                ],
-                "open": [1.0, 1.1],
-                "high": [1.1, 1.2],
-                "low": [0.9, 1.0],
-                "close": [1.05, 1.15],
-                "volume": [10, 20],
-            }
-        )
-        write_test_data(tmp_path, "oanda", "EUR_USD", "1m", base_df)
-
-        ds = DataService(data_root=tmp_path)
-        result = ds.load("oanda", "EUR_USD", "2m", **SMOKE)
-        assert result.height == 1
-
-        new_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2024, 1, 1, 0, 2, tzinfo=UTC),
-                    datetime(2024, 1, 1, 0, 3, tzinfo=UTC),
-                ],
-                "open": [1.2, 1.3],
-                "high": [1.3, 1.4],
-                "low": [1.1, 1.2],
-                "close": [1.25, 1.35],
-                "volume": [30, 40],
-            }
-        )
-        ds.store.write(f"oanda/{key_builder.bars('EUR_USD', '1m')}", new_df, mode="append")
-
-        with caplog.at_level(logging.INFO):
-            refreshed = ds.load("oanda", "EUR_USD", "2m", **SMOKE)
-        assert refreshed.height == 2
-        assert refreshed["timestamp"].max() == datetime(2024, 1, 1, 0, 2, tzinfo=UTC)
-        assert "Refreshing cached 2m aggregate" in caplog.text
-
-    def test_load_refresh_keeps_daily_history_predating_1m_base(self, tmp_path: Path) -> None:
-        """Refreshing a daily aggregate must not drop history older than the 1m base."""
-        daily_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2017, 1, 3, 21, 0, tzinfo=UTC),
-                    datetime(2018, 1, 2, 21, 0, tzinfo=UTC),
-                    datetime(2019, 1, 2, 21, 0, tzinfo=UTC),
-                    datetime(2020, 1, 2, 21, 0, tzinfo=UTC),
-                ],
-                "open": [1.0, 2.0, 3.0, 4.0],
-                "high": [1.5, 2.5, 3.5, 4.5],
-                "low": [0.5, 1.5, 2.5, 3.5],
-                "close": [1.2, 2.2, 3.2, 4.2],
-                "volume": [10.0, 20.0, 30.0, 40.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "SPY", "1d", daily_df)
-
-        base_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2020, 1, 2, 14, 30, tzinfo=UTC),
-                    datetime(2020, 1, 2, 14, 31, tzinfo=UTC),
-                    datetime(2020, 1, 3, 14, 30, tzinfo=UTC),
-                ],
-                "open": [10.0, 11.0, 12.0],
-                "high": [10.5, 11.5, 12.5],
-                "low": [9.5, 10.5, 11.5],
-                "close": [10.2, 11.2, 12.2],
-                "volume": [100.0, 200.0, 300.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "SPY", "1m", base_df)
-
-        ds = DataService(data_root=tmp_path)
-        result = ds.load("tradestation", "SPY", "1d", **SMOKE)
-
-        timestamps = result["timestamp"].to_list()
-        # History older than the 1m base survives the rebuild.
-        assert datetime(2017, 1, 3, 21, 0, tzinfo=UTC) in timestamps
-        assert datetime(2018, 1, 2, 21, 0, tzinfo=UTC) in timestamps
-        assert datetime(2019, 1, 2, 21, 0, tzinfo=UTC) in timestamps
-        # The covered span is rebuilt from 1m: one bar per covered day, refreshed values.
-        covered = result.filter(pl.col("timestamp") >= datetime(2020, 1, 1, tzinfo=UTC))
-        assert covered.height == 2
-        assert covered["close"].to_list() == [11.2, 12.2]
-        assert result.height == 5
-
-    def test_load_refresh_keeps_hourly_history_predating_1m_base(self, tmp_path: Path) -> None:
-        """The same preservation applies to other aggregated timeframes."""
-        hourly_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2023, 12, 29, 15, 0, tzinfo=UTC),
-                    datetime(2024, 1, 2, 15, 0, tzinfo=UTC),
-                ],
-                "open": [1.0, 2.0],
-                "high": [1.5, 2.5],
-                "low": [0.5, 1.5],
-                "close": [1.2, 2.2],
-                "volume": [10.0, 20.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "QQQ", "1h", hourly_df)
-
-        base_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2024, 1, 2, 15, 0, tzinfo=UTC),
-                    datetime(2024, 1, 2, 15, 30, tzinfo=UTC),
-                    datetime(2024, 1, 2, 16, 0, tzinfo=UTC),
-                ],
-                "open": [10.0, 11.0, 12.0],
-                "high": [10.5, 11.5, 12.5],
-                "low": [9.5, 10.5, 11.5],
-                "close": [10.2, 11.2, 12.2],
-                "volume": [100.0, 200.0, 300.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "QQQ", "1m", base_df)
-
-        ds = DataService(data_root=tmp_path)
-        result = ds.load("tradestation", "QQQ", "1h", **SMOKE)
-
-        timestamps = result["timestamp"].to_list()
-        assert datetime(2023, 12, 29, 15, 0, tzinfo=UTC) in timestamps
-        assert timestamps == [
-            datetime(2023, 12, 29, 15, 0, tzinfo=UTC),
-            datetime(2024, 1, 2, 15, 0, tzinfo=UTC),
-            datetime(2024, 1, 2, 16, 0, tzinfo=UTC),
-        ]
-        # The cached in-span bar is rebuilt from 1m rather than kept alongside it.
-        assert result["close"].to_list() == [1.2, 11.2, 12.2]
-
-    def test_load_refresh_keeps_history_with_decimal_bar_columns(self, tmp_path: Path) -> None:
-        """History preservation holds for the decimal OHLCV dtypes stores use."""
-        decimal_schema = {name: pl.Decimal(38, 8) for name in ("open", "high", "low", "close")}
-        decimal_schema["volume"] = pl.Decimal(38, 2)
-
-        def bars(rows: list[tuple[datetime, str, str]]) -> pl.DataFrame:
-            return pl.DataFrame(
-                {
-                    "timestamp": [row[0] for row in rows],
-                    "open": [Decimal(row[1]) for row in rows],
-                    "high": [Decimal(row[1]) for row in rows],
-                    "low": [Decimal(row[1]) for row in rows],
-                    "close": [Decimal(row[1]) for row in rows],
-                    "volume": [Decimal(row[2]) for row in rows],
-                },
-                schema_overrides=decimal_schema,
-            )
-
-        write_test_data(
-            tmp_path,
-            "tradestation",
-            "DIA",
-            "1d",
-            bars(
-                [
-                    (datetime(2017, 1, 3, 21, 0, tzinfo=UTC), "100.00000000", "1000.00"),
-                    (datetime(2020, 1, 2, 21, 0, tzinfo=UTC), "300.00000000", "3000.00"),
-                ]
-            ),
-        )
-        write_test_data(
-            tmp_path,
-            "tradestation",
-            "DIA",
-            "1m",
-            bars(
-                [
-                    (datetime(2020, 1, 2, 14, 30, tzinfo=UTC), "310.00000000", "10.00"),
-                    (datetime(2020, 1, 3, 14, 30, tzinfo=UTC), "320.00000000", "20.00"),
-                ]
-            ),
-        )
-
-        ds = DataService(data_root=tmp_path)
-        result = ds.load("tradestation", "DIA", "1d", **SMOKE)
-
-        assert result["timestamp"].to_list() == [
-            datetime(2017, 1, 3, 21, 0, tzinfo=UTC),
-            datetime(2020, 1, 2, tzinfo=UTC),
-            datetime(2020, 1, 3, tzinfo=UTC),
-        ]
-        assert result["close"].to_list() == [
-            Decimal("100.00000000"),
-            Decimal("310.00000000"),
-            Decimal("320.00000000"),
-        ]
-
-    def test_load_refresh_unchanged_when_1m_base_covers_cached_span(self, tmp_path: Path) -> None:
-        """When the 1m base covers the cached span, the rebuild replaces it wholesale."""
-        daily_df = pl.DataFrame(
-            {
-                "timestamp": [datetime(2024, 1, 1, 0, 0, tzinfo=UTC)],
-                "open": [99.0],
-                "high": [99.0],
-                "low": [99.0],
-                "close": [99.0],
-                "volume": [1.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "IWM", "1d", daily_df)
-
-        base_df = pl.DataFrame(
-            {
-                "timestamp": [
-                    datetime(2024, 1, 1, 14, 30, tzinfo=UTC),
-                    datetime(2024, 1, 2, 14, 30, tzinfo=UTC),
-                ],
-                "open": [1.0, 2.0],
-                "high": [1.5, 2.5],
-                "low": [0.5, 1.5],
-                "close": [1.2, 2.2],
-                "volume": [10.0, 20.0],
-            }
-        )
-        write_test_data(tmp_path, "tradestation", "IWM", "1m", base_df)
-
-        ds = DataService(data_root=tmp_path)
-        result = ds.load("tradestation", "IWM", "1d", **SMOKE)
-
-        assert result["timestamp"].to_list() == [
-            datetime(2024, 1, 1, tzinfo=UTC),
-            datetime(2024, 1, 2, tzinfo=UTC),
-        ]
-        assert result["close"].to_list() == [1.2, 2.2]
+        assert not ds.store.exists(f"oanda/{key_builder.bars('EUR_USD', '2m')}")
 
     def test_load_file_not_found(self, tmp_path: Path) -> None:
         """Test load raises FileNotFoundError for missing data."""

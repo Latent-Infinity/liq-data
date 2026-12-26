@@ -28,16 +28,31 @@ ds = DataService()
 # Every read declares what it is for. Ingestion and diagnostics are not
 # research, so they declare dev_smoke and name the component in arm_id.
 ds.fetch(
-    "oanda", "EUR_USD", start, end, timeframe="1m",
-    purpose="dev_smoke", arm_id="my_ingest_component",
+    "oanda",
+    "EUR_USD",
+    start,
+    end,
+    timeframe="1m",
+    purpose="dev_smoke",
+    arm_id="my_ingest_component",
 )
 df = ds.load(
-    "oanda", "EUR_USD", "1m", start, end,
-    purpose="dev_smoke", arm_id="my_ingest_component",
+    "oanda",
+    "EUR_USD",
+    "1m",
+    start,
+    end,
+    purpose="dev_smoke",
+    arm_id="my_ingest_component",
 )
 df = ds.backfill(
-    "oanda", "EUR_USD", start, end, timeframe="1m",
-    purpose="dev_smoke", arm_id="my_ingest_component",
+    "oanda",
+    "EUR_USD",
+    start,
+    end,
+    timeframe="1m",
+    purpose="dev_smoke",
+    arm_id="my_ingest_component",
 )
 ```
 
@@ -109,9 +124,13 @@ ledger (`liq.data.lockbox`) and appended to
 
 ```python
 df = ds.load(
-    "oanda", "EUR_USD", "1m",
-    start=date(2020, 1, 1), end=date(2023, 12, 31),
-    purpose="discovery", arm_id="idea_05a",
+    "oanda",
+    "EUR_USD",
+    "1m",
+    start=date(2020, 1, 1),
+    end=date(2023, 12, 31),
+    purpose="discovery",
+    arm_id="idea_05a",
 )
 ```
 

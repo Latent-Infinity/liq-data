@@ -18,6 +18,7 @@ from liq.data.cli.common import (
     storage_key,
 )
 from liq.data.exceptions import AuthenticationError, ProviderError
+from liq.data.service import DataService
 from liq.store import key_builder
 from liq.store.parquet import ParquetStore
 
@@ -142,11 +143,7 @@ class TestInfoCommand:
 
     def test_no_data_shows_warning(self, tmp_path: Path) -> None:
         """Test info command when no data exists."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["info"])
 
             assert result.exit_code == 0
@@ -154,11 +151,7 @@ class TestInfoCommand:
 
     def test_empty_store_shows_message(self, tmp_path: Path) -> None:
         """Test info command when store is empty."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["info"])
 
             assert result.exit_code == 0
@@ -181,9 +174,7 @@ class TestInfoCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["info"])
 
             assert result.exit_code == 0
@@ -193,11 +184,7 @@ class TestInfoCommand:
 
     def test_specific_symbol_not_found(self, tmp_path: Path) -> None:
         """Test info command for specific symbol that doesn't exist."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["info", "oanda", "EUR_USD"])
 
             assert result.exit_code == 1
@@ -219,9 +206,7 @@ class TestInfoCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["info", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -234,11 +219,9 @@ class TestValidateCommand:
 
     def test_data_not_found(self, tmp_path: Path) -> None:
         """Test validate command when data doesn't exist."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 1
@@ -264,9 +247,9 @@ class TestValidateCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -500,9 +483,9 @@ class TestFetchCommandEdgeCases:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -530,9 +513,9 @@ class TestFetchCommandEdgeCases:
         stored_df = store.read("oanda/EUR_USD/bars/1m")
         assert stored_df.n_unique(subset=["timestamp"]) == len(stored_df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -555,9 +538,9 @@ class TestFetchCommandEdgeCases:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -579,9 +562,9 @@ class TestFetchCommandEdgeCases:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -605,8 +588,8 @@ class TestFetchCommandEdgeCases:
         )
         store = MagicMock()
         store.exists.return_value = True
-        store.read.return_value = df
-        with patch("liq.data.cli.validate.get_store", return_value=store):
+        store.load.return_value = df
+        with patch("liq.data.cli.validate.DataService", return_value=store):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
         assert result.exit_code == 0
@@ -632,8 +615,8 @@ class TestFetchCommandEdgeCases:
         )
         store = MagicMock()
         store.exists.return_value = True
-        store.read.return_value = df
-        with patch("liq.data.cli.validate.get_store", return_value=store):
+        store.load.return_value = df
+        with patch("liq.data.cli.validate.DataService", return_value=store):
             result = runner.invoke(app, ["validate", "oanda", "EUR_USD"])
 
         assert result.exit_code == 0
@@ -648,11 +631,7 @@ class TestStatsCommand:
 
     def test_data_not_found(self, tmp_path: Path) -> None:
         """Test stats command when data doesn't exist."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["stats", "oanda", "EUR_USD"])
 
             assert result.exit_code == 1
@@ -678,9 +657,7 @@ class TestStatsCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.info.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.info.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["stats", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -923,7 +900,7 @@ class TestShowSymbolInfo:
         store.write("oanda/EUR_USD/bars/1m", df)
 
         # Just verify it doesn't raise
-        _show_symbol_info(store, "oanda/EUR_USD/bars/1m", "oanda", "EUR_USD", "1m")
+        _show_symbol_info(df, "oanda", "EUR_USD", "1m")
 
 
 class TestAppConfiguration:
@@ -1115,9 +1092,9 @@ class TestAuditCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["audit", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -1140,9 +1117,9 @@ class TestAuditCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["audit", "oanda", "EUR_USD"])
 
             assert result.exit_code == 0
@@ -1151,11 +1128,9 @@ class TestAuditCommand:
 
     def test_audit_data_not_found(self, tmp_path: Path) -> None:
         """Test audit command when data doesn't exist."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["audit", "oanda", "EUR_USD"])
 
             assert result.exit_code == 1
@@ -1177,9 +1152,9 @@ class TestAuditCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["audit", "oanda", "EUR_USD", "--dry-run"])
 
             assert result.exit_code == 0
@@ -1200,9 +1175,9 @@ class TestAuditCommand:
         )
         store = MagicMock()
         store.exists.return_value = True
-        store.read.return_value = df
+        store.load.return_value = df
 
-        with patch("liq.data.cli.validate.get_store", return_value=store):
+        with patch("liq.data.cli.validate.DataService", return_value=store):
             result = runner.invoke(app, ["audit", "oanda", "EUR_USD"])
 
         assert result.exit_code == 0
@@ -1230,9 +1205,9 @@ class TestHealthReportCommand:
         store.write("oanda/EUR_USD/bars/1m", df)
         store.write("oanda/GBP_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["health-report"])
 
             assert result.exit_code == 0
@@ -1255,9 +1230,9 @@ class TestHealthReportCommand:
         store.write("oanda/EUR_USD/bars/1m", df)
         store.write("binance/BTC_USDT/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["health-report", "--provider", "oanda"])
 
             assert result.exit_code == 0
@@ -1266,11 +1241,9 @@ class TestHealthReportCommand:
 
     def test_health_report_empty_data_directory(self, tmp_path: Path) -> None:
         """Test health-report command with no data."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["health-report"])
 
             assert result.exit_code == 0
@@ -1292,9 +1265,9 @@ class TestHealthReportCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", df)
 
-        with patch("liq.data.cli.validate.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch(
+            "liq.data.cli.validate.DataService", return_value=DataService(data_root=tmp_path)
+        ):
             result = runner.invoke(app, ["health-report"])
 
             assert result.exit_code == 0
@@ -1314,18 +1287,20 @@ class TestHealthReportCommand:
                 "volume": [100.0],
             }
         )
-        store = MagicMock()
-        store.list_keys.return_value = ["badkey", "oanda/EUR_USD/bars/1m", "broken/EUR_USD/bars/1m"]
+        ds = MagicMock()
+        ds.list_symbols.return_value = [
+            {"provider": "oanda", "symbol": "EUR_USD", "timeframe": "1m"},
+            {"provider": "broken", "symbol": "EUR_USD", "timeframe": "1m"},
+        ]
 
-        def read_side_effect(key: str) -> pl.DataFrame:
-            if key.startswith("broken/"):
+        def load_side_effect(provider: str, *_args: object, **_kwargs: object) -> pl.DataFrame:
+            if provider == "broken":
                 raise pl.exceptions.ComputeError("bad data")
             return df
 
-        store.read.side_effect = read_side_effect
-        store.get_date_range.return_value = (date(2024, 1, 1), date(2024, 1, 1))
+        ds.load.side_effect = load_side_effect
 
-        with patch("liq.data.cli.validate.get_store", return_value=store):
+        with patch("liq.data.cli.validate.DataService", return_value=ds):
             result = runner.invoke(app, ["health-report"])
 
         assert result.exit_code == 0
@@ -1364,9 +1339,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 0
@@ -1401,9 +1374,7 @@ class TestCompareCommand:
         )
         store.write("oanda/GBP_USD/bars/1m", gbp_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "oanda:GBP_USD"])
 
             assert result.exit_code == 0
@@ -1426,9 +1397,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 1
@@ -1451,9 +1420,7 @@ class TestCompareCommand:
         )
         store.write("oanda/EUR_USD/bars/1m", oanda_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 1
@@ -1496,9 +1463,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 0
@@ -1549,9 +1514,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 0
@@ -1565,11 +1528,7 @@ class TestCompareCommand:
 
     def test_compare_invalid_source_format(self, tmp_path: Path) -> None:
         """Test compare command rejects invalid source format."""
-        store = ParquetStore(str(tmp_path))
-
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             # Missing colon separator
             result = runner.invoke(app, ["compare", "oanda_EUR_USD", "polygon:EUR_USD"])
 
@@ -1606,9 +1565,7 @@ class TestCompareCommand:
 
         output_file = tmp_path / "comparison.csv"
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(
                 app,
                 ["compare", "oanda:EUR_USD", "polygon:EUR_USD", "--output", str(output_file)],
@@ -1650,9 +1607,7 @@ class TestCompareCommand:
 
         output_file = tmp_path / "comparison.json"
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(
                 app,
                 ["compare", "oanda:EUR_USD", "polygon:EUR_USD", "--output", str(output_file)],
@@ -1695,9 +1650,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             # Should fail or show warning about no overlap
@@ -1714,7 +1667,10 @@ class TestCompareCommand:
         # Create 1h data
         oanda_df = pl.DataFrame(
             {
-                "timestamp": [datetime(2024, 1, 1, 10, 0), datetime(2024, 1, 1, 11, 0)],
+                "timestamp": [
+                    datetime(2024, 1, 1, 10, 0, tzinfo=UTC),
+                    datetime(2024, 1, 1, 11, 0, tzinfo=UTC),
+                ],
                 "open": [1.1000, 1.1010],
                 "high": [1.1050, 1.1060],
                 "low": [1.0950, 1.0960],
@@ -1726,7 +1682,10 @@ class TestCompareCommand:
 
         polygon_df = pl.DataFrame(
             {
-                "timestamp": [datetime(2024, 1, 1, 10, 0), datetime(2024, 1, 1, 11, 0)],
+                "timestamp": [
+                    datetime(2024, 1, 1, 10, 0, tzinfo=UTC),
+                    datetime(2024, 1, 1, 11, 0, tzinfo=UTC),
+                ],
                 "open": [1.1001, 1.1011],
                 "high": [1.1051, 1.1061],
                 "low": [1.0951, 1.0961],
@@ -1736,9 +1695,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1h", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(
                 app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD", "--timeframe", "1h"]
             )
@@ -1774,9 +1731,7 @@ class TestCompareCommand:
         )
         store.write("polygon/EUR_USD/bars/1m", polygon_df)
 
-        with patch("liq.data.cli.manage.get_store") as mock_store:
-            mock_store.return_value = store
-
+        with patch("liq.data.cli.manage.DataService", return_value=DataService(data_root=tmp_path)):
             result = runner.invoke(app, ["compare", "oanda:EUR_USD", "polygon:EUR_USD"])
 
             assert result.exit_code == 0

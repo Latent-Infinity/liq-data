@@ -1,12 +1,14 @@
 """Tests for liq.data.async_fetcher module."""
 
 import asyncio
+from collections.abc import Mapping
 from datetime import date
 from unittest.mock import MagicMock, patch
 
 import polars as pl
 import pytest
 
+from liq.core import FetchResult
 from liq.data.async_fetcher import AsyncDataFetcher, AsyncRetryPolicy
 from liq.data.exceptions import ProviderError, RateLimitError
 from liq.data.providers.base import PRICE_DTYPE, VOLUME_DTYPE
@@ -16,7 +18,7 @@ from liq.data.providers.base import PRICE_DTYPE, VOLUME_DTYPE
 def mock_provider() -> MagicMock:
     """Create a mock provider."""
     provider = MagicMock()
-    provider.name = "test_provider"
+    provider.name = "tradestation"
     return provider
 
 
@@ -27,24 +29,10 @@ def mock_store() -> MagicMock:
     return store
 
 
-@pytest.fixture
-def sample_bars_df() -> pl.DataFrame:
-    """Create a sample bars DataFrame."""
-    from datetime import UTC, datetime
-
-    return pl.DataFrame(
-        {
-            "timestamp": [
-                datetime(2024, 1, 15, 10, 0, 0, tzinfo=UTC),
-                datetime(2024, 1, 15, 11, 0, 0, tzinfo=UTC),
-            ],
-            "open": [1.0850, 1.0860],
-            "high": [1.0875, 1.0890],
-            "low": [1.0825, 1.0850],
-            "close": [1.0860, 1.0885],
-            "volume": [1000.0, 1500.0],
-        }
-    )
+def test_sample_bars_preserve_approved_rows(
+    sample_bars_df: pl.DataFrame, approved_bars: Mapping[str, pl.DataFrame]
+) -> None:
+    assert sample_bars_df.equals(approved_bars["KHC"].head(2))
 
 
 class TestAsyncRetryPolicy:
@@ -75,7 +63,7 @@ class TestAsyncDataFetcherCreation:
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
             max_concurrency=5,
         )
 
@@ -111,19 +99,21 @@ class TestAsyncDataFetcherFetchAndStore:
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
         )
 
         result = await fetcher.fetch_and_store(
-            "EUR_USD",
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            "KHC",
+            date(2023, 4, 21),
+            date(2023, 4, 21),
+            timeframe="1m",
         )
 
         assert result == 2
         mock_provider.fetch_bars.assert_called_once()
         mock_store.write.assert_called_once()
+        written_df = mock_store.write.call_args[0][1]
+        assert written_df.select(sample_bars_df.columns).equals(sample_bars_df)
 
     @pytest.mark.asyncio
     async def test_fetch_and_store_empty_data(
@@ -144,14 +134,14 @@ class TestAsyncDataFetcherFetchAndStore:
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
         )
 
         result = await fetcher.fetch_and_store(
-            "EUR_USD",
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            "KHC",
+            date(2023, 4, 21),
+            date(2023, 4, 21),
+            timeframe="1m",
         )
 
         assert result == 0
@@ -170,14 +160,14 @@ class TestAsyncDataFetcherFetchAndStore:
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="crypto",
+            asset_class="equity",
         )
 
         await fetcher.fetch_and_store(
-            "BTC_USDT",
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            "KHC",
+            date(2023, 4, 21),
+            date(2023, 4, 21),
+            timeframe="1m",
         )
 
         # Get the DataFrame that was written
@@ -208,15 +198,15 @@ class TestAsyncDataFetcherFetchAndStore:
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
             retry_policy=AsyncRetryPolicy(base_delay=0.01),
         )
 
         result = await fetcher.fetch_and_store(
-            "EUR_USD",
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            "KHC",
+            date(2023, 4, 21),
+            date(2023, 4, 21),
+            timeframe="1m",
         )
 
         assert result == 2
@@ -231,80 +221,84 @@ class TestAsyncDataFetcherFetchMultiple:
         self,
         mock_provider: MagicMock,
         mock_store: MagicMock,
-        sample_bars_df: pl.DataFrame,
+        approved_bars: Mapping[str, pl.DataFrame],
     ) -> None:
         """Test successful concurrent fetch of multiple symbols."""
-        mock_provider.fetch_bars.return_value = sample_bars_df
+        mock_provider.fetch_bars.side_effect = lambda symbol, *_args, **_kwargs: approved_bars[
+            symbol
+        ].head(2)
 
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
         )
 
         results = await fetcher.fetch_multiple(
-            ["EUR_USD", "GBP_USD"],
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            ["KHC", "PCAR"],
+            date(2023, 4, 21),
+            date(2024, 10, 22),
+            timeframe="1m",
         )
 
         assert results.total == 2
         assert results.succeeded == 2
         assert results.failed == 0
-        eur_result = next(r for r in results.results if r.symbol == "EUR_USD")
-        gbp_result = next(r for r in results.results if r.symbol == "GBP_USD")
-        assert eur_result.success is True
-        assert eur_result.count == 2
-        assert gbp_result.success is True
-        assert gbp_result.count == 2
+        khc_result = next(r for r in results.results if r.symbol == "KHC")
+        pcar_result = next(r for r in results.results if r.symbol == "PCAR")
+        assert khc_result.success is True
+        assert isinstance(khc_result, FetchResult)
+        assert khc_result.count == 2
+        assert pcar_result.success is True
+        assert isinstance(pcar_result, FetchResult)
+        assert pcar_result.count == 2
 
     @pytest.mark.asyncio
     async def test_fetch_multiple_partial_failure(
         self,
         mock_provider: MagicMock,
         mock_store: MagicMock,
-        sample_bars_df: pl.DataFrame,
+        approved_bars: Mapping[str, pl.DataFrame],
     ) -> None:
         """Test partial failure in concurrent fetch."""
 
         def fetch_bars_side_effect(symbol: str, *args, **kwargs) -> pl.DataFrame:
             if symbol == "BAD_SYMBOL":
                 raise ProviderError("Unknown symbol")
-            return sample_bars_df
+            return approved_bars[symbol].head(2)
 
         mock_provider.fetch_bars.side_effect = fetch_bars_side_effect
 
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
         )
 
         results = await fetcher.fetch_multiple(
-            ["EUR_USD", "BAD_SYMBOL", "GBP_USD"],
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            ["KHC", "BAD_SYMBOL", "PCAR"],
+            date(2023, 4, 21),
+            date(2024, 10, 22),
+            timeframe="1m",
         )
 
         assert results.total == 3
         assert results.succeeded == 2
         assert results.failed == 1
-        eur_result = next(r for r in results.results if r.symbol == "EUR_USD")
+        khc_result = next(r for r in results.results if r.symbol == "KHC")
         bad_result = next(r for r in results.results if r.symbol == "BAD_SYMBOL")
-        gbp_result = next(r for r in results.results if r.symbol == "GBP_USD")
-        assert eur_result.success is True
+        pcar_result = next(r for r in results.results if r.symbol == "PCAR")
+        assert khc_result.success is True
         assert bad_result.success is False
         assert bad_result.error is not None
-        assert gbp_result.success is True
+        assert pcar_result.success is True
 
     @pytest.mark.asyncio
     async def test_fetch_multiple_respects_concurrency(
         self,
         mock_provider: MagicMock,
         mock_store: MagicMock,
-        sample_bars_df: pl.DataFrame,
+        approved_bars: Mapping[str, pl.DataFrame],
     ) -> None:
         """Test concurrency limit is respected."""
         concurrent_count = {"current": 0, "max": 0}
@@ -314,22 +308,24 @@ class TestAsyncDataFetcherFetchMultiple:
             concurrent_count["max"] = max(concurrent_count["max"], concurrent_count["current"])
             await asyncio.sleep(0.01)  # Small delay
             concurrent_count["current"] -= 1
-            return sample_bars_df
+            return approved_bars["KHC"].head(2)
 
-        mock_provider.fetch_bars.return_value = sample_bars_df
+        mock_provider.fetch_bars.side_effect = lambda symbol, *_args, **_kwargs: approved_bars[
+            symbol
+        ].head(2)
 
         fetcher = AsyncDataFetcher(
             provider=mock_provider,
             store=mock_store,
-            asset_class="forex",
+            asset_class="equity",
             max_concurrency=2,
         )
 
         await fetcher.fetch_multiple(
-            ["SYM1", "SYM2", "SYM3", "SYM4"],
-            date(2024, 1, 15),
-            date(2024, 1, 15),
-            timeframe="1h",
+            ["KHC", "PCAR", "KHC", "PCAR"],
+            date(2023, 4, 21),
+            date(2024, 10, 22),
+            timeframe="1m",
         )
 
         # All 4 should have been processed

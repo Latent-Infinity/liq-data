@@ -106,6 +106,9 @@ class LockboxLedger:
     datasets: Mapping[str, FoldWindows]
 
 
+# The label changes whenever an existing dataset's windows or an existing read's
+# routing changes; a purely additive dataset keeps it, because consumers pin it.
+#
 # Fold boundaries rolled forward so only the most recent ~6 months stay locked
 # (lockbox_start 2026-01-01): discovery extends through 2024, 2025 is the single
 # recent out-of-sample validation year. Prior arms characterized on their earlier
@@ -191,6 +194,14 @@ INTRADAY_CAMPAIGN_LEDGER_V1 = LockboxLedger(
             ),
             "databento_extended_hours": FoldWindows(
                 characterization=(date(2023, 1, 1), date(2025, 12, 31)),
+                forward_accrual_start=date(2026, 1, 1),
+                allowed_purposes=frozenset({"characterization", "forward_accrual"}),
+            ),
+            # TradeStation pre- and post-market 1m minutes (key ``tradestation_extended``).
+            # The characterization window starts at the depth the probe measured; the
+            # stored data starts later, at each symbol's first stored regular month.
+            "tradestation_extended_hours": FoldWindows(
+                characterization=(date(2010, 1, 15), date(2025, 12, 31)),
                 forward_accrual_start=date(2026, 1, 1),
                 allowed_purposes=frozenset({"characterization", "forward_accrual"}),
             ),
@@ -387,6 +398,11 @@ def resolve_dataset(
         return f"alpaca_{data_kind}"
     if data_kind == "security_master":
         return "databento_security_master" if provider == "databento" else None
+    if provider == "tradestation_extended":
+        # Pre- and post-market equity minutes only; every other read stays unclassified.
+        if data_kind == "bars" and asset_class in {None, "equity"} and not symbol.startswith("@"):
+            return "tradestation_extended_hours"
+        return None
     if provider == "tradestation":
         if asset_class == "future" or symbol.upper() in _CRYPTO_FUTURES_CONTINUOUS_SYMBOLS:
             return "tradestation_crypto_futures"
@@ -431,6 +447,7 @@ RESOLVABLE_DATASETS = frozenset(
         "short_interest_bar_coverage",
         "tradestation_cohort_1m",
         "tradestation_crypto_futures",
+        "tradestation_extended_hours",
         "oanda_fx",
         "binance_spot",
         "coinbase_spot",
@@ -549,6 +566,17 @@ STORAGE_KEY_VENUES: Mapping[str, StorageKeyVenue] = MappingProxyType(
                 "this key is refused: pooling two venues in one dataset is market "
                 "mixing, which the plan of record forbids for this surface in terms. "
                 "See liq-docs/plans/oracle-binance-us-market-identity-2026-09-24.md."
+            ),
+        ),
+        "tradestation_extended": StorageKeyVenue(
+            provider_name="tradestation",
+            reason=(
+                "Same venue, separate key: TradeStation pre- and post-market 1m bars "
+                "only, fetched with the extended session template and filtered to "
+                "minutes outside the regular session, so no bar is reachable under "
+                "both this key and 'tradestation'. Kept apart so the regular tree's "
+                "partitions stay byte-identical and the extended minutes carry their "
+                "own fold governance."
             ),
         ),
     }

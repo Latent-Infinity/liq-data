@@ -1,6 +1,7 @@
 """Minimal Typer CLI for QA checks on bar data.
 
-All data access goes through liq-store for consistent storage abstraction.
+Stored bars are read through DataService with a declared purpose, so every
+read is recorded in the lockbox usage log.
 """
 
 from __future__ import annotations
@@ -11,18 +12,23 @@ import polars as pl
 import typer
 from rich.console import Console
 
+from liq.data.cli.common import DIAGNOSTIC_PURPOSE, PurposeOption, load_or_exit
 from liq.data.qa import run_bar_qa
-from liq.data.settings import get_storage_key, get_store
+from liq.data.service import DataService
+from liq.data.settings import get_storage_key
 
 app = typer.Typer(help="liq-data QA utilities")
 console = Console()
 
+QA_ARM_ID = "liq_data_qa_cli"
 
-def _load_data(source: str) -> pl.DataFrame:
-    """Load data from storage via liq-store.
+
+def _load_data(source: str, purpose: str = DIAGNOSTIC_PURPOSE) -> pl.DataFrame:
+    """Load stored bars through DataService with a declared purpose.
 
     Args:
         source: Storage key (provider/symbol/bars/timeframe), e.g. oanda/EUR_USD/bars/1m
+        purpose: Declared read purpose, recorded in the lockbox usage log
 
     Returns:
         DataFrame with bar data
@@ -34,13 +40,12 @@ def _load_data(source: str) -> pl.DataFrame:
         provider, symbol, timeframe = parts
     else:
         raise ValueError("source must be a storage key of the form provider/symbol/bars/timeframe")
-    store = get_store()
-    storage_key = get_storage_key(provider, symbol, timeframe)
-
-    if not store.exists(storage_key):
+    ds = DataService()
+    if not ds.exists(provider, symbol, timeframe):
+        storage_key = get_storage_key(provider, symbol, timeframe)
         raise FileNotFoundError(f"Data not found: {storage_key}. Use liq-store-managed data.")
 
-    return store.read(storage_key)
+    return load_or_exit(ds, provider, symbol, timeframe, purpose=purpose, arm_id=QA_ARM_ID)
 
 
 @app.command("qa")
@@ -51,9 +56,10 @@ def qa(
             help="Storage key: provider/symbol/bars/timeframe (e.g., oanda/EUR_USD/bars/1m)"
         ),
     ],
+    purpose: PurposeOption = DIAGNOSTIC_PURPOSE,
 ) -> None:
-    """Run bar-level QA checks and print summary via liq-store."""
-    df = _load_data(source)
+    """Run bar-level QA checks on stored bars read through DataService."""
+    df = _load_data(source, purpose)
 
     if "timestamp" in df.columns:
         ts_dtype = df.schema["timestamp"]

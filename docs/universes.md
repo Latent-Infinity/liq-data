@@ -45,8 +45,8 @@ reg = UniverseRegistry("/var/data")
 definition = reg.load("sp500_liquid")
 resolver = UniverseResolver(
     named_universes={n: reg.load(n) for n in reg.list_names()},
-    constituent_source=...,   # required only for composite kind
-    reference_data=...,       # required only for filter kind
+    constituent_source=...,  # required only for composite kind
+    reference_data=...,  # required only for filter kind
 )
 resolved = resolver.resolve(definition, as_of=date(2025, 1, 2))
 print(resolved.symbols, resolved.pit)

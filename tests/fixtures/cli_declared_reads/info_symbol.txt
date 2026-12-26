@@ -1,0 +1,17 @@
+
+tradestation/AAA/1m
+
+                         Data Summary                          
+┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Metric          ┃ Value                                     ┃
+┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Total Bars      │ 4                                         │
+│ Columns         │ timestamp, open, high, low, close, volume │
+│ First Timestamp │ 2024-03-04                                │
+│ Last Timestamp  │ 2024-03-05                                │
+│ Open Range      │ 1.0 - 4.0                                 │
+│ High Range      │ 2.0 - 5.0                                 │
+│ Low Range       │ 0.0 - 3.0                                 │
+│ Close Range     │ 1.0 - 4.0                                 │
+│ Total Volume    │ 100                                       │
+└─────────────────┴───────────────────────────────────────────┘

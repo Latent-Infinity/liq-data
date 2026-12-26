@@ -3,7 +3,7 @@
 import hashlib
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,7 +65,7 @@ class Original:
 @contextmanager
 def hold_file(
     path: Path, limit: int, *, private: bool = True, read_body: bool = True
-) -> Iterator[Original]:
+) -> Generator[Original]:
     if path != path.absolute() or path.resolve() != path or limit < 1:
         raise MomentumNumericalRefused("file_path_or_limit")
     if any(parent.is_symlink() for parent in path.parents):

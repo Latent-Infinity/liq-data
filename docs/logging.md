@@ -351,6 +351,7 @@ filter:
 
 ```python
 import json, sys
+
 target = sys.argv[1]
 for line in sys.stdin:
     rec = json.loads(line)
